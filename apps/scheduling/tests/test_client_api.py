@@ -397,3 +397,18 @@ def test_a_new_client_has_no_last_visit(receptionist, salon):
 
     assert res.status_code == 201
     assert res.data['last_visit'] is None
+
+
+def test_a_birth_date_is_filed_and_can_be_cleared(receptionist, salon):
+    http = api(receptionist, salon)
+    res = http.post(LIST_URL, {'name': 'Ada', 'birth_date': '1990-02-28'}, format='json')
+
+    assert res.status_code == 201
+    assert res.data['birth_date'] == '1990-02-28'
+    ada = Client.objects.get(name='Ada')
+
+    res = http.patch(detail_url(ada), {'birth_date': None}, format='json')
+
+    assert res.status_code == 200
+    ada.refresh_from_db()
+    assert ada.birth_date is None
