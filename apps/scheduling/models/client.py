@@ -29,6 +29,10 @@ class Client(PublicIdentifierMixin, TenantOwnedMixin, TimestampMixin):
     # pass without a word.
     phone = PhoneNumberField(blank=True)
     email = models.EmailField(blank=True)
+    # A real field and not a ClientField answer: the daily "who to write to"
+    # needs to know which date is the birthday, and a tenant-defined question
+    # could be labelled anything. Optional like every other contact detail.
+    birth_date = models.DateField(null=True, blank=True)
     # Deliberately a plain field, not a Note model: phase 1 notes are trivial. A
     # model earns its place when someone needs to know who wrote what and when.
     notes = models.TextField(blank=True)

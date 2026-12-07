@@ -147,11 +147,15 @@ class ClientSerializer(serializers.ModelSerializer):
     # always an object keyed by field key. DictField also rejects a list or a
     # string before validate() ever runs.
     custom_data = serializers.DictField(required=False)
+    # Annotated by ClientViewSet.get_queryset. A client just created was never
+    # read through it and has had no visit either way, hence the null.
+    last_visit = serializers.DateTimeField(read_only=True, allow_null=True)
+
     class Meta:
         model = Client
         fields = (
-            'id', 'name', 'phone', 'email', 'notes', 'custom_data', 'active',
-            'created_at', 'updated_at',
+            'id', 'name', 'phone', 'email', 'birth_date', 'notes', 'custom_data', 'active',
+            'last_visit', 'created_at', 'updated_at',
         )
         read_only_fields = ('id', 'created_at', 'updated_at')
 
