@@ -4,7 +4,8 @@ from zoneinfo import ZoneInfo
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Q
+from django.db.models import OuterRef, Q, Subquery
+from django.db.models.functions import Now
 from django.utils import timezone
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
@@ -177,6 +178,25 @@ class ClientViewSet(TenantScopedModelViewSet):
 
     queryset = Client.objects.all()
     serializer_class = ClientSerializer
+
+    def get_queryset(self):
+        # The last visit: a turno that already started, was neither cancelled
+        # nor left an unanswered request, and that the client did not miss.
+        # Unmarked attendance counts: most turnos are never marked, and a
+        # regular must not read as gone because nobody ticked a box.
+        #
+        # Computed on every read, never stored: a stored date needs every move,
+        # cancel and attendance mark to keep it true. A subquery and not
+        # Max(): an aggregate GROUPs BY, and Django drops Meta.ordering from a
+        # grouped query, so the list would stop coming in name order.
+        visits = (
+            AppointmentClient.objects.filter(client=OuterRef('pk'), appointment__start__lte=Now())
+            .exclude(appointment__status__in=(Appointment.Status.CANCELLED, Appointment.Status.PENDING))
+            .exclude(attendance=AppointmentClient.Attendance.NO_SHOW)
+            .order_by('-appointment__start')
+            .values('appointment__start')[:1]
+        )
+        return super().get_queryset().annotate(last_visit=Subquery(visits))
 
     def get_permissions(self):
         """
