@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from django.urls import reverse
@@ -361,3 +361,39 @@ def test_a_client_on_a_running_plan_is_not_deactivated(receptionist, salon):
     assert res.data['code'] == 'client_on_plan'
     ada.refresh_from_db()
     assert ada.active
+
+
+def test_list_carries_each_clients_last_visit(receptionist, salon, stylist, haircut):
+    """
+    The last turno that happened: past, not cancelled, not a request nobody
+    accepted, and not one they missed. Attendance left unmarked counts -- most
+    turnos are never marked, and a regular would read as gone.
+    """
+    ada = Client.objects.create(tenant=salon, name='Ada')
+    bea = Client.objects.create(tenant=salon, name='Bea')
+    Client.objects.create(tenant=salon, name='Cleo')
+    now = timezone.now().replace(microsecond=0)
+    visited = now - timedelta(days=40)
+    book(salon, stylist, haircut, visited, ada)
+    book(salon, stylist, haircut, now - timedelta(days=30), ada).client_links.update(
+        attendance=AppointmentClient.Attendance.NO_SHOW
+    )
+    cancelled = book(salon, stylist, haircut, now - timedelta(days=20), ada)
+    Appointment.objects.filter(pk=cancelled.pk).update(status=Appointment.Status.CANCELLED)
+    asked = book(salon, stylist, haircut, now - timedelta(days=10), ada)
+    Appointment.objects.filter(pk=asked.pk).update(status=Appointment.Status.PENDING)
+    book(salon, stylist, haircut, now + timedelta(days=2), ada, bea)
+
+    res = api(receptionist, salon).get(LIST_URL)
+
+    last = {row['name']: row['last_visit'] for row in res.data['results']}
+    assert datetime.fromisoformat(last['Ada']) == visited
+    assert last['Bea'] is None, 'a turno still ahead is not a visit'
+    assert last['Cleo'] is None
+
+
+def test_a_new_client_has_no_last_visit(receptionist, salon):
+    res = api(receptionist, salon).post(LIST_URL, {'name': 'Ada'}, format='json')
+
+    assert res.status_code == 201
+    assert res.data['last_visit'] is None
