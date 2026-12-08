@@ -1133,7 +1133,7 @@ class AppointmentViewSet(NoHeuristicCacheMixin, TenantScopedModelViewSet):
         body = AppointmentCancelSerializer(data=request.data, context={'request': request})
         body.is_valid(raise_exception=True)
         reason = body.validated_data.get('reason', '')
-        scope = body.validated_data['scope']
+        scope = body.validated_data.get('scope', 'this')
         links = {link.client_id: link for link in appointment.client_links.all()}
         named = body.validated_data.get('clients')
         if named and any(client.pk not in links for client in named):
@@ -1510,7 +1510,7 @@ class AppointmentViewSet(NoHeuristicCacheMixin, TenantScopedModelViewSet):
         remove = {client.pk for client in body.validated_data.get('remove', [])}
         tz = ZoneInfo(request.tenant.timezone)
 
-        scope = body.validated_data['scope']
+        scope = body.validated_data.get('scope', 'following')
         weekday = appointment.start.astimezone(tz).weekday()
 
         changed, skipped = [], []

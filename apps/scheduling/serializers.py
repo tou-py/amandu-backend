@@ -705,7 +705,7 @@ class AppointmentCancelSerializer(serializers.Serializer):
     reason = serializers.CharField(required=False, allow_blank=True, trim_whitespace=True)
     # Who is not coming; nobody named is everybody. The others keep the turn.
     clients = serializers.PrimaryKeyRelatedField(queryset=Client.objects.none(), many=True, required=False)
-    scope = serializers.ChoiceField(choices=SCOPES, default='this')
+    scope = serializers.ChoiceField(choices=SCOPES, required=False)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -1380,7 +1380,7 @@ class RosterFollowingSerializer(serializers.Serializer):
 
     add = serializers.PrimaryKeyRelatedField(queryset=Client.objects.none(), many=True, required=False)
     remove = serializers.PrimaryKeyRelatedField(queryset=Client.objects.none(), many=True, required=False)
-    scope = serializers.ChoiceField(choices=SCOPES, default='following')
+    scope = serializers.ChoiceField(choices=SCOPES, required=False)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
