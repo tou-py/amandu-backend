@@ -854,3 +854,47 @@ def test_moving_a_day_of_a_per_day_series_leaves_the_other_days_at_their_time(
         'Mon 31 07:00', 'Wed 02 18:00', 'Mon 07 09:00', 'Wed 09 18:00',
         'Mon 14 09:00', 'Wed 16 18:00', 'Mon 21 09:00',
     ]
+
+
+# --- scope: this turn, this weekday, every following turn ---------------------
+#
+# A Monday-and-Wednesday term is one series, but "she comes on Wednesdays now"
+# and "she misses this Wednesday" are about one weekday, or one turn, of it.
+
+def _week_term(receptionist, studio, teacher, reformer, *clients):
+    """Mon 31, Wed 2, Mon 7, Wed 9, Mon 14, Wed 16, Mon 21, everybody in each."""
+    res = api(receptionist, studio).post(
+        LIST_URL,
+        payload(teacher, reformer, clients[0], clients=[str(one.pk) for one in clients], weekdays=[0, 2], capacity=4),
+        format='json',
+    )
+    assert res.status_code == 201, res.data
+    return list(Appointment.objects.order_by('start'))
+
+
+def _by_day(statuses=False):
+    return [
+        (local(one).strftime('%a %d'), one.status if statuses else sorted(roster(one)))
+        for one in Appointment.objects.order_by('start')
+    ]
+
+
+def test_a_roster_change_can_reach_only_this_weekday(receptionist, studio, teacher, reformer, ada, bob):
+    """Bob takes Ada's place on Wednesdays: the Mondays keep Ada and never see Bob."""
+    luana = Client.objects.create(tenant=studio, name='Luana')
+    turns = _week_term(receptionist, studio, teacher, reformer, ada, luana)
+
+    res = api(receptionist, studio).post(
+        action_url(turns[3], 'roster-following'),
+        {'add': [str(bob.pk)], 'remove': [str(ada.pk)], 'scope': 'weekday'},
+        format='json',
+    )
+
+    assert res.status_code == 200, res.data
+    assert _by_day() == [
+        ('Mon 31', ['Ada', 'Luana']), ('Wed 02', ['Ada', 'Luana']),
+        ('Mon 07', ['Ada', 'Luana']), ('Wed 09', ['Bob', 'Luana']),
+        ('Mon 14', ['Ada', 'Luana']), ('Wed 16', ['Bob', 'Luana']),
+        ('Mon 21', ['Ada', 'Luana']),
+    ]
+

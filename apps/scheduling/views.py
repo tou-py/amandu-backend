@@ -1503,9 +1503,16 @@ class AppointmentViewSet(NoHeuristicCacheMixin, TenantScopedModelViewSet):
         remove = {client.pk for client in body.validated_data.get('remove', [])}
         tz = ZoneInfo(request.tenant.timezone)
 
+        scope = body.validated_data['scope']
+        weekday = appointment.start.astimezone(tz).weekday()
+
         changed, skipped = [], []
         with transaction.atomic():
             for one in self._following(appointment).select_for_update(of=('self',)):
+                if scope == 'this' and one.pk != appointment.pk:
+                    continue
+                if scope == 'weekday' and one.start.astimezone(tz).weekday() != weekday:
+                    continue
                 here = {link.client_id for link in one.client_links.all()}
                 joining = [client for client in add if client.pk not in here]
                 leaving = remove & here

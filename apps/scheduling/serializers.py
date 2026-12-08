@@ -689,6 +689,11 @@ class AttendanceSerializer(serializers.Serializer):
     attendance = serializers.ChoiceField(choices=AppointmentClient.Attendance.choices)
 
 
+# How far a change on a turn of a series reaches: this turn, this turn and the
+# later ones on its weekday ("todos los miércoles"), or every later one.
+SCOPES = ('this', 'weekday', 'following')
+
+
 class AppointmentCancelSerializer(serializers.Serializer):
     """
     Body of the cancel action. Not a ModelSerializer on purpose: cancelling takes
@@ -1381,6 +1386,7 @@ class RosterFollowingSerializer(serializers.Serializer):
 
     add = serializers.PrimaryKeyRelatedField(queryset=Client.objects.none(), many=True, required=False)
     remove = serializers.PrimaryKeyRelatedField(queryset=Client.objects.none(), many=True, required=False)
+    scope = serializers.ChoiceField(choices=SCOPES, default='following')
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
