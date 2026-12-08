@@ -1,3 +1,4 @@
+from collections import defaultdict
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -49,7 +50,6 @@ from apps.scheduling.permissions import ManagesService, OwnsAppointmentOrActsFor
 from apps.scheduling.serializers import (
     appointment_row,
     AppointmentCancelSerializer,
-    CancelFollowingSerializer,
     AppointmentSeriesSerializer,
     AppointmentSerializer,
     AttendanceSerializer,
@@ -407,8 +407,8 @@ class AppointmentSeriesViewSet(
     Create only, plus reading back what a rule produced. There is deliberately
     no update and no delete here, and that is the design rather than a gap: the
     appointments are the truth and the rule is a record of what was asked for.
-    Changing the arrangement means acting on the bookings -- `cancel-following`
-    and `reschedule-following` on an occurrence -- so that a rewritten rule can
+    Changing the arrangement means acting on the bookings -- `cancel` with a
+    scope and `reschedule-following` on an occurrence -- so that a rewritten rule can
     never disagree with the diary anybody is actually reading.
     """
 
@@ -1118,15 +1118,73 @@ class AppointmentViewSet(NoHeuristicCacheMixin, TenantScopedModelViewSet):
     @extend_schema(request=AppointmentCancelSerializer, responses=AppointmentSerializer)
     @action(detail=True, methods=['post'])
     def cancel(self, request, pk=None):
+        """
+        Call this turn off for `clients`, or for everybody in it when none are
+        named. The others keep the turn: a turn is cancelled only once nobody is
+        left in it.
+
+        In a series `scope` reaches further: `weekday` is this turn and the later
+        ones on the same weekday ("todos los miércoles"), `following` every later
+        one. Each client leaves only the turns of their own enrolment, and a later
+        turn already cancelled, completed or with attendance marked is left as it
+        is. Answers this turn as it now stands.
+        """
         appointment = self.get_object()
-        # Somebody already came, or failed to: the turn happened, so it cannot
-        # be called off. Withdrawing every mark makes it cancellable again.
-        self._refuse_if_marked(appointment)
-        # Validated rather than read raw off request.data: `reason` is free text
-        # that lands in the record, so it goes through a field like any other.
-        body = AppointmentCancelSerializer(data=request.data)
+        body = AppointmentCancelSerializer(data=request.data, context={'request': request})
         body.is_valid(raise_exception=True)
         reason = body.validated_data.get('reason', '')
+        scope = body.validated_data.get('scope', 'this')
+        links = {link.client_id: link for link in appointment.client_links.all()}
+        named = body.validated_data.get('clients')
+        if named and any(client.pk not in links for client in named):
+            raise ValidationError({'clients': 'That client is not on this turn.'})
+        leaving = [links[client.pk] for client in named] if named else list(links.values())
+
+        if scope == 'this':
+            # Somebody already came, or failed to: the turn happened, so nobody
+            # can be called off it. Withdrawing every mark opens it again.
+            self._refuse_if_marked(appointment)
+            if len(leaving) == len(links):
+                return self._cancel_turn(appointment, reason)
+            runs, turns = {appointment.pk: {link.client_id for link in leaving}}, [appointment]
+        else:
+            self._require_series(appointment)
+            runs = self._enrolments(appointment, leaving)
+            turns = self._later(appointment).filter(pk__in=runs).select_for_update(of=('self',))
+
+        zone = ZoneInfo(request.tenant.timezone)
+        weekday = appointment.start.astimezone(zone).weekday()
+        cancelled, left = [], []
+        with transaction.atomic():
+            for one in turns:
+                if scope == 'weekday' and one.start.astimezone(zone).weekday() != weekday:
+                    continue
+                # A marked occurrence already happened; it stays, like a completed one.
+                if self._has_marks(one):
+                    continue
+                going = runs[one.pk]
+                if {link.client_id for link in one.client_links.all()} <= going:
+                    one.cancel(reason)
+                    cancelled.append(one.pk)
+                else:
+                    one.client_links.filter(client_id__in=going).delete()
+                    one.save(update_fields=['updated_at'])
+                    left.append(one.pk)
+
+            # ONE notice per kind for the whole run, not one per occurrence:
+            # forty rows saying the same thing is a bell nobody opens again.
+            fresh = {one.pk: one for one in self.get_queryset().filter(pk__in=cancelled + left)}
+            if cancelled:
+                notify.notify(notify.CANCELLED, appointment=fresh[cancelled[0]], actor=request.membership)
+            if left:
+                notify.notify(
+                    notify.CHANGED, appointment=fresh[left[0]], actor=request.membership,
+                    detail=notify.roster_detail([link.client for link in leaving], []),
+                )
+
+        return Response(self.get_serializer(self.get_queryset().get(pk=appointment.pk)).data)
+
+    def _cancel_turn(self, appointment, reason):
         # Cancelling a request that is still waiting is the shop saying no:
         # news to the client who asked, not only to the professional.
         turning_down = appointment.status == Appointment.Status.PENDING
@@ -1134,9 +1192,27 @@ class AppointmentViewSet(NoHeuristicCacheMixin, TenantScopedModelViewSet):
             response = self._transition(appointment, lambda: appointment.cancel(reason))
             notify.notify(
                 notify.REJECTED if turning_down else notify.CANCELLED,
-                appointment=appointment, actor=request.membership,
+                appointment=appointment, actor=self.request.membership,
             )
         return response
+
+    @staticmethod
+    def _enrolments(appointment, leaving):
+        """
+        {turn id: the leaving clients enrolled in it}, over each client's own
+        term: a client who joined somebody else's class leaves that class, not
+        the series it was created by. Rows from before the enrolment was
+        recorded only carry the appointment's series.
+        """
+        runs = defaultdict(set)
+        for link in leaving:
+            term = link.series_id or appointment.series_id
+            enrolled = AppointmentClient.objects.filter(client_id=link.client_id).filter(
+                Q(series_id=term) | Q(series__isnull=True, appointment__series_id=term)
+            )
+            for turn in enrolled.values_list('appointment_id', flat=True):
+                runs[turn].add(link.client_id)
+        return runs
 
     @extend_schema(request=JoinSerializer, responses=AppointmentSerializer)
     @action(detail=True, methods=['post'])
@@ -1303,75 +1379,6 @@ class AppointmentViewSet(NoHeuristicCacheMixin, TenantScopedModelViewSet):
         if appointment.series_id is None:
             raise ValidationError('This appointment is not part of a series.')
 
-    @extend_schema(request=CancelFollowingSerializer, responses=AppointmentSerializer(many=True))
-    @action(detail=True, methods=['post'], url_path='cancel-following')
-    def cancel_following(self, request, pk=None):
-        """
-        End one client's term from this occurrence on.
-
-        The client left the term; the past stays exactly as it happened. In a
-        shared class only that client leaves each later turn of THEIR enrolment,
-        which may be somebody else's class they joined; a turn they leave empty
-        is cancelled. Earlier occurrences are untouched, and so is any later one
-        already cancelled, completed or with attendance marked.
-        """
-        appointment = self.get_object()
-        self._require_series(appointment)
-
-        body = CancelFollowingSerializer(data=request.data, context={'request': request})
-        body.is_valid(raise_exception=True)
-        reason = body.validated_data.get('reason', '')
-        client = body.validated_data.get('client')
-
-        links = list(appointment.client_links.all())
-        if client is None:
-            # Guessing between two terms is how one client's leaving cancelled
-            # a whole class for everybody else in it.
-            if len(links) != 1:
-                raise ValidationError({'client': 'This turn has several clients: say whose term ends.'})
-            link = links[0]
-        else:
-            link = next((one for one in links if one.client_id == client.pk), None)
-            if link is None:
-                raise ValidationError({'client': 'That client is not on this turn.'})
-
-        # The enrolment's own series; rows from before it was recorded only
-        # carry the appointment's.
-        term = link.series_id or appointment.series_id
-        enrolled = AppointmentClient.objects.filter(client_id=link.client_id).filter(
-            Q(series_id=term) | Q(series__isnull=True, appointment__series_id=term)
-        )
-
-        cancelled, left = [], []
-        with transaction.atomic():
-            turns = self._later(appointment).filter(pk__in=enrolled.values('appointment_id'))
-            for one in turns.select_for_update(of=('self',)):
-                # A marked occurrence already happened; it stays, like a completed one.
-                if self._has_marks(one):
-                    continue
-                if any(other.client_id != link.client_id for other in one.client_links.all()):
-                    one.client_links.filter(client_id=link.client_id).delete()
-                    one.save(update_fields=['updated_at'])
-                    left.append(one.pk)
-                else:
-                    one.cancel(reason)
-                    cancelled.append(one.pk)
-
-        # ONE notification per kind for the whole run, not one per occurrence:
-        # forty rows saying the same thing is a bell nobody will ever open again.
-        fresh = list(self.get_queryset().filter(pk__in=cancelled + left).order_by('start'))
-        if cancelled:
-            first = next(one for one in fresh if one.pk in cancelled)
-            notify.notify(notify.CANCELLED, appointment=first, actor=request.membership)
-        if left:
-            first = next(one for one in fresh if one.pk in left)
-            notify.notify(
-                notify.CHANGED, appointment=first, actor=request.membership,
-                detail=notify.roster_detail([link.client], []),
-            )
-
-        return Response(self.get_serializer(fresh, many=True).data)
-
     @extend_schema(
         request=RescheduleFollowingSerializer,
         responses=MovedFollowingSerializer,
@@ -1470,7 +1477,7 @@ class AppointmentViewSet(NoHeuristicCacheMixin, TenantScopedModelViewSet):
                 continue
             moved.append(one)
 
-        # One row for the run, like cancel-following.
+        # One row for the run, like a cancel with a scope.
         if moved:
             notify.edited(
                 moved[0], actor=request.membership,
@@ -1503,9 +1510,16 @@ class AppointmentViewSet(NoHeuristicCacheMixin, TenantScopedModelViewSet):
         remove = {client.pk for client in body.validated_data.get('remove', [])}
         tz = ZoneInfo(request.tenant.timezone)
 
+        scope = body.validated_data.get('scope', 'following')
+        weekday = appointment.start.astimezone(tz).weekday()
+
         changed, skipped = [], []
         with transaction.atomic():
             for one in self._following(appointment).select_for_update(of=('self',)):
+                if scope == 'this' and one.pk != appointment.pk:
+                    continue
+                if scope == 'weekday' and one.start.astimezone(tz).weekday() != weekday:
+                    continue
                 here = {link.client_id for link in one.client_links.all()}
                 joining = [client for client in add if client.pk not in here]
                 leaving = remove & here
