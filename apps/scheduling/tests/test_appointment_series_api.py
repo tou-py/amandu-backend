@@ -264,21 +264,21 @@ def test_moving_one_occurrence_leaves_the_rest_alone(
 
 # --- this one and the following ----------------------------------------------
 
-def test_cancel_following_ends_the_run_from_here(receptionist, studio, teacher, reformer, ada):
+def test_cancelling_the_rest_ends_the_run_from_here(receptionist, studio, teacher, reformer, ada):
     http = api(receptionist, studio)
     http.post(LIST_URL, payload(teacher, reformer, ada), format='json')
     third = Appointment.objects.order_by('start')[2]
 
-    res = http.post(action_url(third, 'cancel-following'), {'reason': 'Se dio de baja'}, format='json')
+    res = http.post(action_url(third, 'cancel'), {'reason': 'Se dio de baja', 'scope': 'following'}, format='json')
 
     assert res.status_code == 200
-    assert len(res.data) == 2
+    assert res.data['status'] == 'cancelled'
     statuses = [a.status for a in Appointment.objects.order_by('start')]
     assert statuses == ['scheduled', 'scheduled', 'cancelled', 'cancelled']
     assert Appointment.objects.filter(status='cancelled').first().cancellation_reason == 'Se dio de baja'
 
 
-def test_cancel_following_tells_the_professional_once(
+def test_cancelling_the_rest_tells_the_professional_once(
     receptionist, studio, teacher, reformer, ada
 ):
     """Forty rows saying the same thing is a bell nobody opens again."""
@@ -286,7 +286,7 @@ def test_cancel_following_tells_the_professional_once(
     http.post(LIST_URL, payload(teacher, reformer, ada), format='json')
     first = Appointment.objects.order_by('start')[0]
 
-    http.post(action_url(first, 'cancel-following'), {}, format='json')
+    http.post(action_url(first, 'cancel'), {'scope': 'following'}, format='json')
 
     assert Notification.objects.filter(verb=Notification.Verb.APPOINTMENT_CANCELLED).count() == 1
     # Booking the run was news too, and also told once.
@@ -305,13 +305,13 @@ def test_reschedule_following_tells_the_professional_once(
     assert Notification.objects.filter(verb=Notification.Verb.APPOINTMENT_RESCHEDULED).count() == 1
 
 
-def test_cancel_following_needs_a_series(receptionist, studio, teacher, reformer):
+def test_cancelling_the_rest_needs_a_series(receptionist, studio, teacher, reformer):
     lone = Appointment.objects.create(
         tenant=studio, professional=teacher, service=reformer,
         start=FIRST_MONDAY, end=FIRST_MONDAY + reformer.duration,
     )
 
-    res = api(receptionist, studio).post(action_url(lone, 'cancel-following'), {}, format='json')
+    res = api(receptionist, studio).post(action_url(lone, 'cancel'), {'scope': 'following'}, format='json')
 
     assert res.status_code == 400
 
@@ -640,7 +640,7 @@ def test_reschedule_following_leaves_a_marked_occurrence_where_it_was(
     assert local(first).strftime('%H:%M') == '07:00'
 
 
-def test_cancel_following_leaves_a_marked_occurrence_standing(
+def test_cancelling_the_rest_leaves_a_marked_occurrence_standing(
     receptionist, studio, teacher, reformer, ada
 ):
     http = api(receptionist, studio)
@@ -648,7 +648,7 @@ def test_cancel_following_leaves_a_marked_occurrence_standing(
     first, second = Appointment.objects.order_by('start')[:2]
     first.client_links.update(attendance='attended')
 
-    res = http.post(action_url(first, 'cancel-following'), {}, format='json')
+    res = http.post(action_url(first, 'cancel'), {'scope': 'following'}, format='json')
 
     assert res.status_code == 200
     first.refresh_from_db()
@@ -744,7 +744,7 @@ def test_a_joiner_cancelling_her_term_leaves_the_class_running(
     second = Appointment.objects.order_by('start')[1]
 
     res = api(receptionist, studio).post(
-        action_url(second, 'cancel-following'), {'client': str(bob.pk)}, format='json'
+        action_url(second, 'cancel'), {'clients': [str(bob.pk)], 'scope': 'following'}, format='json'
     )
 
     assert res.status_code == 200
@@ -763,7 +763,7 @@ def test_the_owner_cancelling_her_term_leaves_the_others_in_class(
     book_series(receptionist, studio, teacher, reformer, bob)
     first = Appointment.objects.order_by('start')[0]
 
-    api(receptionist, studio).post(action_url(first, 'cancel-following'), {'client': str(ada.pk)}, format='json')
+    api(receptionist, studio).post(action_url(first, 'cancel'), {'clients': [str(ada.pk)], 'scope': 'following'}, format='json')
 
     turns = list(Appointment.objects.order_by('start'))
     assert [one.status for one in turns] == ['scheduled'] * 4
@@ -777,23 +777,10 @@ def test_a_turn_left_empty_by_the_last_client_is_cancelled(
     book_series(receptionist, studio, teacher, reformer, bob, until='2026-09-07')
     third = Appointment.objects.order_by('start')[2]
 
-    api(receptionist, studio).post(action_url(third, 'cancel-following'), {'client': str(ada.pk)}, format='json')
+    api(receptionist, studio).post(action_url(third, 'cancel'), {'clients': [str(ada.pk)], 'scope': 'following'}, format='json')
 
     statuses = [one.status for one in Appointment.objects.order_by('start')]
     assert statuses == ['scheduled', 'scheduled', 'cancelled', 'cancelled']
-
-
-def test_a_shared_turn_needs_to_be_told_whose_term_ends(
-    receptionist, studio, teacher, reformer, ada, bob
-):
-    book_series(receptionist, studio, teacher, reformer, ada)
-    book_series(receptionist, studio, teacher, reformer, bob)
-    first = Appointment.objects.order_by('start')[0]
-
-    res = api(receptionist, studio).post(action_url(first, 'cancel-following'), {}, format='json')
-
-    assert res.status_code == 400 and 'client' in res.data
-    assert not Appointment.objects.filter(status='cancelled').exists()
 
 
 # --- a time per day -----------------------------------------------------------
@@ -819,7 +806,7 @@ def test_cancelling_the_term_reaches_every_day_of_it(receptionist, studio, teach
         LIST_URL, payload(teacher, reformer, ada, weekdays=[0, 2], times={'2': '18:00'}), format='json'
     )
 
-    http.post(action_url(Appointment.objects.order_by('start')[0], 'cancel-following'), {}, format='json')
+    http.post(action_url(Appointment.objects.order_by('start')[0], 'cancel'), {'scope': 'following'}, format='json')
 
     assert not Appointment.objects.filter(status='scheduled').exists()
 
@@ -898,3 +885,68 @@ def test_a_roster_change_can_reach_only_this_weekday(receptionist, studio, teach
         ('Mon 21', ['Ada', 'Luana']),
     ]
 
+
+def test_one_client_cancelling_leaves_the_turn_to_the_others(receptionist, studio, teacher, reformer, ada, bob):
+    eve = Client.objects.create(tenant=studio, name='Eve')
+    turns = _week_term(receptionist, studio, teacher, reformer, ada, bob, eve)
+
+    res = api(receptionist, studio).post(
+        action_url(turns[1], 'cancel'), {'clients': [str(eve.pk)]}, format='json'
+    )
+
+    assert res.status_code == 200, res.data
+    assert res.data['status'] == 'scheduled'
+    assert _by_day()[:3] == [
+        ('Mon 31', ['Ada', 'Bob', 'Eve']), ('Wed 02', ['Ada', 'Bob']), ('Mon 07', ['Ada', 'Bob', 'Eve']),
+    ]
+
+
+def test_everybody_cancelling_cancels_the_turn(receptionist, studio, teacher, reformer, ada, bob):
+    turns = _week_term(receptionist, studio, teacher, reformer, ada, bob)
+
+    api(receptionist, studio).post(
+        action_url(turns[1], 'cancel'), {'clients': [str(ada.pk), str(bob.pk)]}, format='json'
+    )
+
+    assert [status for _, status in _by_day(statuses=True)][:3] == ['scheduled', 'cancelled', 'scheduled']
+
+
+def test_a_client_can_leave_only_the_wednesdays(receptionist, studio, teacher, reformer, ada, bob):
+    turns = _week_term(receptionist, studio, teacher, reformer, ada, bob)
+
+    res = api(receptionist, studio).post(
+        action_url(turns[3], 'cancel'), {'clients': [str(bob.pk)], 'scope': 'weekday'}, format='json'
+    )
+
+    assert res.status_code == 200, res.data
+    assert [names for day, names in _by_day() if day.startswith('Wed')] == [['Ada', 'Bob'], ['Ada'], ['Ada']]
+    assert all(names == ['Ada', 'Bob'] for day, names in _by_day() if day.startswith('Mon'))
+
+
+def test_everybody_leaving_the_wednesdays_cancels_only_those(receptionist, studio, teacher, reformer, ada, bob):
+    turns = _week_term(receptionist, studio, teacher, reformer, ada, bob)
+
+    api(receptionist, studio).post(action_url(turns[3], 'cancel'), {'scope': 'weekday'}, format='json')
+
+    assert _by_day(statuses=True) == [
+        ('Mon 31', 'scheduled'), ('Wed 02', 'scheduled'), ('Mon 07', 'scheduled'), ('Wed 09', 'cancelled'),
+        ('Mon 14', 'scheduled'), ('Wed 16', 'cancelled'), ('Mon 21', 'scheduled'),
+    ]
+
+
+def test_a_client_can_leave_every_following_turn(receptionist, studio, teacher, reformer, ada, bob):
+    turns = _week_term(receptionist, studio, teacher, reformer, ada, bob)
+
+    api(receptionist, studio).post(
+        action_url(turns[4], 'cancel'), {'clients': [str(ada.pk)], 'scope': 'following'}, format='json'
+    )
+
+    assert [names for _, names in _by_day()] == [['Ada', 'Bob']] * 4 + [['Bob']] * 3
+
+
+def test_cancelling_somebody_not_in_the_turn_is_refused(receptionist, studio, teacher, reformer, ada, bob):
+    turns = _week_term(receptionist, studio, teacher, reformer, ada)
+
+    res = api(receptionist, studio).post(action_url(turns[0], 'cancel'), {'clients': [str(bob.pk)]}, format='json')
+
+    assert res.status_code == 400 and 'clients' in res.data

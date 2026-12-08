@@ -703,21 +703,15 @@ class AppointmentCancelSerializer(serializers.Serializer):
     """
 
     reason = serializers.CharField(required=False, allow_blank=True, trim_whitespace=True)
-
-
-class CancelFollowingSerializer(AppointmentCancelSerializer):
-    """
-    Whose term ends. A shared class holds several terms at once, so on a turn
-    with more than one client the view refuses to guess.
-    """
-
-    client = serializers.PrimaryKeyRelatedField(queryset=Client.objects.none(), required=False)
+    # Who is not coming; nobody named is everybody. The others keep the turn.
+    clients = serializers.PrimaryKeyRelatedField(queryset=Client.objects.none(), many=True, required=False)
+    scope = serializers.ChoiceField(choices=SCOPES, default='this')
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         tenant = getattr(self.context.get('request'), 'tenant', None)
         if tenant is not None:
-            self.fields['client'].queryset = Client.objects.for_tenant(tenant)
+            self.fields['clients'].child_relation.queryset = Client.objects.for_tenant(tenant)
 
 
 class JoinSerializer(serializers.Serializer):
