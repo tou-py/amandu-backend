@@ -287,6 +287,68 @@ def test_keeps_the_subscription_when_the_push_service_merely_errors(
     assert PushSubscription.objects.filter(pk=subscription.pk).exists()
 
 
+@pytest.fixture
+def laptop(stylist):
+    return PushSubscription.objects.create(
+        user=stylist, endpoint='https://push.example.com/laptop', p256dh='k', auth='a'
+    )
+
+
+def failing_phone(sent, error, times):
+    """The laptop always accepts; the phone raises `error` its first `times`
+    tries. Returns the endpoints tried, in order."""
+    tried = []
+
+    def push(subscription_info, **kwargs):
+        endpoint = subscription_info['endpoint']
+        tried.append(endpoint)
+        if endpoint.endswith('/abc') and tried.count(endpoint) <= times:
+            raise error
+
+    sent.side_effect = push
+    return tried
+
+
+@pytest.mark.parametrize('notice', ['reminder', 'cancellation'])
+def test_retries_the_device_that_failed_while_another_accepted(
+    booking, cancellation, subscription, laptop, sent, notice
+):
+    """One acceptance marks the row as sent, so no later sweep comes back for
+    the phone: this run is its only other chance."""
+    booking(minutes=20) if notice == 'reminder' else cancellation()
+    tried = failing_phone(sent, TimeoutError('slow'), times=1)
+
+    call_command('send_reminders')
+    call_command('send_reminders')
+
+    assert tried.count(subscription.endpoint) == 2
+    assert tried.count(laptop.endpoint) == 1
+
+
+def test_a_device_that_is_gone_is_not_retried(booking, subscription, laptop, sent):
+    response = type('Response', (), {'status_code': 410})()
+    booking(minutes=20)
+    tried = failing_phone(sent, WebPushException('gone', response=response), times=9)
+
+    call_command('send_reminders')
+
+    assert tried.count(subscription.endpoint) == 1
+
+
+def test_when_every_device_fails_the_next_sweep_is_the_retry(booking, subscription, sent):
+    """Retrying here too would double the time an outage holds the lock."""
+    appointment = booking(minutes=20)
+    tried = failing_phone(sent, TimeoutError('slow'), times=1)
+
+    call_command('send_reminders')
+    assert len(tried) == 1
+
+    call_command('send_reminders')
+    assert len(tried) == 2
+    appointment.refresh_from_db()
+    assert appointment.reminder_sent_at is not None
+
+
 # --------------------------------------------------------------- notifications
 #
 # The other half of the same tick. Same shape of proof: selection and

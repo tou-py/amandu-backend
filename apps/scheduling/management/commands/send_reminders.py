@@ -320,14 +320,7 @@ class Command(BaseCommand):
             payload = self.payload(appointment)
             # High: worthless once the turn starts, and Android may hold a normal
             # one until the phone wakes up on its own.
-            # A list, not a generator inside any(): every device this person
-            # registered must be tried, both so the reminder reaches the phone
-            # AND the laptop, and so a dead subscription behind a live one still
-            # gets pruned. any() over a generator would stop at the first hit.
-            delivered = [
-                self.deliver(subscription, payload, urgency='high') for subscription in subscriptions
-            ]
-            if any(delivered):
+            if self.deliver_all(subscriptions, payload, urgency='high'):
                 appointment.reminder_sent_at = timezone.now()
                 appointment.save(update_fields=['reminder_sent_at', 'updated_at'])
                 reminded += 1
@@ -365,8 +358,7 @@ class Command(BaseCommand):
                 continue
 
             payload = self.notification_payload(notification)
-            delivered = [self.deliver(subscription, payload) for subscription in subscriptions]
-            if any(delivered):
+            if self.deliver_all(subscriptions, payload):
                 notification.pushed_at = timezone.now()
                 notification.save(update_fields=['pushed_at'])
                 pushed += 1
@@ -533,6 +525,25 @@ class Command(BaseCommand):
             # exactly what a shared tag would do.
             'tag': f'notification-{notification.pk}',
         }
+
+    def deliver_all(self, subscriptions, payload, urgency='normal'):
+        """
+        Try every device this person registered; True when at least one accepted.
+
+        One acceptance marks the row as sent and no later sweep returns to it, so
+        a device that failed beside it gets its second chance here. When all
+        failed the row stays unsent and the next sweep is the retry.
+
+        ponytail: one immediate retry, so an outage of one push service still
+        loses that device's notice. Track delivery per device if logs show it.
+        """
+        failed = [one for one in subscriptions if not self.deliver(one, payload, urgency)]
+        if len(failed) == len(subscriptions):
+            return False
+        for subscription in failed:
+            if subscription.pk:  # None once deliver() pruned it
+                self.deliver(subscription, payload, urgency)
+        return True
 
     def deliver(self, subscription, payload, urgency='normal'):
         """True when the push service accepted the message. Prunes the
