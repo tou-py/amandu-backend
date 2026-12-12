@@ -318,11 +318,15 @@ class Command(BaseCommand):
                 continue
 
             payload = self.payload(appointment)
+            # High: worthless once the turn starts, and Android may hold a normal
+            # one until the phone wakes up on its own.
             # A list, not a generator inside any(): every device this person
             # registered must be tried, both so the reminder reaches the phone
             # AND the laptop, and so a dead subscription behind a live one still
             # gets pruned. any() over a generator would stop at the first hit.
-            delivered = [self.deliver(subscription, payload) for subscription in subscriptions]
+            delivered = [
+                self.deliver(subscription, payload, urgency='high') for subscription in subscriptions
+            ]
             if any(delivered):
                 appointment.reminder_sent_at = timezone.now()
                 appointment.save(update_fields=['reminder_sent_at', 'updated_at'])
@@ -388,6 +392,10 @@ class Command(BaseCommand):
             # slots due on the same sweep collapsed into one visible notification,
             # because a shared tag means "replace", not "stack".
             'tag': f'appointment-{appointment.pk}',
+            # A phone can still sit on a push past its ttl. Shown after `start`,
+            # the service worker swaps the title for this one.
+            'start': appointment.start.isoformat(),
+            'late_title': f'Este turno era a las {local_start:%H:%M}',
         }
 
     def notification_payload(self, notification):
@@ -526,7 +534,7 @@ class Command(BaseCommand):
             'tag': f'notification-{notification.pk}',
         }
 
-    def deliver(self, subscription, payload):
+    def deliver(self, subscription, payload, urgency='normal'):
         """True when the push service accepted the message. Prunes the
         subscription when it answers that the browser is gone."""
         try:
@@ -537,6 +545,7 @@ class Command(BaseCommand):
                 vapid_claims={'sub': settings.VAPID_SUBJECT},
                 # WNS (Edge/Windows) rejects TTL=0 with 400; FCM and Mozilla accept it.
                 ttl=1800,
+                headers={'Urgency': urgency},
                 # Unset, this waited on the TCP connection forever: one endpoint
                 # that accepts the connection and never answers used to freeze
                 # the whole sweep, appointment after appointment, run after run.

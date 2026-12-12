@@ -231,6 +231,30 @@ def test_the_payload_reads_in_the_tenants_timezone(booking, subscription, sent, 
     assert 'Ana' in payload
 
 
+def test_a_reminder_asks_to_wake_the_phone_and_knows_when_it_is_stale(
+    booking, subscription, sent, salon
+):
+    """Normal urgency may wait for a sleeping phone to wake up on its own. One
+    shown after the start anyway needs the hour to say so (sw.ts)."""
+    appointment = booking(minutes=20)
+    local = appointment.start.astimezone(ZoneInfo(salon.timezone))
+
+    call_command('send_reminders')
+
+    assert sent.call_args.kwargs['headers'] == {'Urgency': 'high'}
+    payload = json.loads(sent.call_args.kwargs['data'])
+    assert datetime.fromisoformat(payload['start']) == appointment.start
+    assert payload['late_title'] == f'Este turno era a las {local:%H:%M}'
+
+
+def test_other_notices_do_not_ask_for_urgency(cancellation, subscription, sent):
+    cancellation()
+
+    call_command('send_reminders')
+
+    assert sent.call_args.kwargs['headers'] == {'Urgency': 'normal'}
+
+
 @pytest.mark.parametrize('status_code', [404, 410])
 def test_prunes_a_subscription_the_push_service_reports_gone(
     booking, subscription, sent, status_code
