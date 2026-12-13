@@ -6,6 +6,8 @@ from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 
 from apps.accounts import signup
+from apps.accounts.models import Membership
+from apps.commons.form_fields import guaranies
 
 
 def _send(*, to, subject, text, template, context):
@@ -81,3 +83,25 @@ def send_invitation_email(invitation):
         from_email=None,
         recipient_list=[invitation.email],
     )
+
+
+def send_refund_email(payment) -> int:
+    """Tells the owners their money is on its way back. Returns how many were
+    told: 0 is a business with no owner left, and somebody has to tell them."""
+    owners = Membership.objects.filter(
+        tenant=payment.tenant_id, role=Membership.Role.OWNER, status=Membership.Status.ACTIVE,
+    ).select_related('user') if payment.tenant_id else []
+    amount, day = guaranies(payment.refund_amount), f'{payment.refunded_on:%d/%m/%Y}'
+    reference = f'\nReferencia: {payment.refund_reference}' if payment.refund_reference else ''
+    for owner in owners:
+        _send(
+            to=owner.user.email,
+            subject=f'Te devolvimos {amount}',
+            text=f'Le devolvimos {amount} a {payment.tenant_name} por transferencia el {day}.{reference}',
+            template='refund',
+            context={
+                'tenant_name': payment.tenant_name, 'amount': amount, 'day': day,
+                'reference': payment.refund_reference,
+            },
+        )
+    return len(owners)

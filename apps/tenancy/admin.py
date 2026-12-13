@@ -1,7 +1,9 @@
+from functools import partial
+
 from django import forms
 from django.contrib import admin
-from django.db.models import Count, Q
-from django.urls import reverse
+from django.db.models import Count
+from django.urls import path, reverse
 from django.utils import timezone
 from django.utils.html import format_html
 
@@ -11,9 +13,14 @@ from django.utils.html import format_html
 # answer, and it cannot be answered without the join row. Models only; importing
 # apps.accounts.admin from here would be a real cycle.
 from apps.accounts.models import Invitation, Membership
-from apps.commons.dates import add_months, one_month_after  # noqa: F401 -- tests import it from here
-from apps.tenancy import pricing
-from apps.tenancy.models import Tenant
+from apps.commons.form_fields import guaranies
+from apps.tenancy import overview, pricing
+from apps.tenancy.models import KyoPayment, Tenant
+from apps.tenancy.payment_admin import refund_page, register_payment_page
+
+admin.site.site_header = admin.site.site_title = 'Kyo'
+admin.site.index_title = 'Home'
+admin.site.index_template = 'admin/kyo/index.html'
 
 
 class TenantOwnedAdminForm(forms.ModelForm):
@@ -112,29 +119,59 @@ class InvitationInline(admin.TabularInline):
         return False
 
 
+class KyoPaymentInline(admin.TabularInline):
+    """What this business paid, newest first. Each row opens the payment, where
+    the refund is."""
+
+    model = KyoPayment
+    extra = 0
+    can_delete = False
+    show_change_link = True
+    verbose_name_plural = 'Payments to Kyo'
+    fields = ('paid_on', 'amount', 'months', 'paid_until_after', 'reference', 'refund_amount', 'refunded_on')
+    readonly_fields = fields
+
+    def has_add_permission(self, request, obj):
+        return False
+
+
+class StandingFilter(admin.SimpleListFilter):
+    title = 'account'
+    parameter_name = 'account'
+
+    def lookups(self, request, model_admin):
+        return [
+            ('late', 'Late'), ('due', f'Due in {pricing.NOTICE_DAYS} days'), ('trial', 'On trial'),
+            ('paying', 'Paying'), ('courtesy', 'Courtesy'),
+        ]
+
+    def queryset(self, request, queryset):
+        wanted = overview.standing_filters(timezone.localdate()).get(self.value())
+        return queryset.filter(wanted) if wanted else queryset
+
+
 @admin.register(Tenant)
 class TenantAdmin(admin.ModelAdmin):
     list_display = (
-        'name', 'slug', 'status', 'paid_until', 'monthly_total',
-        'member_count', 'client_count', 'timezone',
+        'name', 'account', 'paid_until', 'monthly_total', 'register_link',
+        'member_count', 'client_count', 'phone', 'created_at',
     )
-    list_filter = ('status', 'addon_cobros', 'addon_reservas', 'addon_facturacion')
-    search_fields = ('name', 'slug')
+    list_filter = (StandingFilter, 'status', 'addon_cobros', 'addon_reservas', 'addon_facturacion')
+    # The owner writes from their own address, so that finds the business too.
+    search_fields = ('name', 'slug', 'phone', 'memberships__user__email')
     prepopulated_fields = {'slug': ('name',)}
-    readonly_fields = ('created_at', 'updated_at')
-    inlines = (MembershipInline, InvitationInline)
-    actions = (
-        'register_monthly_payment', 'register_three_months', 'register_six_months',
-        'suspend', 'reactivate',
-    )
+    # Caja is turned on by counting the money in the app, never by a tick here.
+    readonly_fields = ('addon_caja', 'created_at', 'updated_at')
+    inlines = (KyoPaymentInline, MembershipInline, InvitationInline)
+    actions = ('suspend', 'reactivate')
     fieldsets = (
-        (None, {'fields': ('name', 'slug', 'status')}),
+        (None, {'fields': ('name', 'slug', 'status', 'phone')}),
         ('Billing', {
-            'fields': ('paid_until', 'trial_until', 'addon_cobros', 'addon_reservas', 'addon_facturacion'),
+            'fields': ('paid_until', 'trial_until', 'addon_cobros', 'addon_caja', 'addon_reservas', 'addon_facturacion'),
             'description': (
                 'Payment is a bank transfer confirmed by hand. Use the '
-                '"Register a monthly payment" action rather than editing the date: '
-                'it also lifts a suspension. Leave "Paid until" empty for founders and '
+                '"Register payment" button rather than editing the date: it '
+                'keeps the record and lifts a suspension. Leave "Paid until" empty for founders and '
                 'courtesy accounts: they never expire, and their screens show the '
                 'agreement instead of list prices. The plan is not set here: it is Solo '
                 'with one member attending appointments and Equipo with more '
@@ -145,6 +182,11 @@ class TenantAdmin(admin.ModelAdmin):
         ('Timestamps', {'fields': ('created_at', 'updated_at')}),
     )
 
+    def save_model(self, request, obj, form, change):
+        # Caja needs Cobros (a CHECK): dropping one drops the other, as the API does.
+        obj.addon_caja = obj.addon_caja and obj.addon_cobros
+        super().save_model(request, obj, form, change)
+
     def get_queryset(self, request):
         # distinct=True on both, and it is not decoration: two joins in one query
         # multiply each other, so a tenant with 3 members and 40 clients would
@@ -152,21 +194,17 @@ class TenantAdmin(admin.ModelAdmin):
         return super().get_queryset(request).annotate(
             _members=Count('memberships', distinct=True),
             _clients=Count('scheduling_client_set', distinct=True),
-            _professionals=Count(
-                'memberships',
-                filter=Q(
-                    memberships__status=Membership.Status.ACTIVE,
-                    memberships__attends_appointments=True,
-                ),
-                distinct=True,
-            ),
+            _professionals=overview.PROFESSIONALS,
         )
 
-    @admin.display(description='Gs./month')
+    @admin.display(description='One month')
     def monthly_total(self, tenant):
         """What the next transfer should be, so confirming one is a comparison."""
-        total = sum(line['amount'] for line in pricing.monthly_lines(tenant, tenant._professionals))
-        return f'{total:,}'.replace(',', '.')
+        return guaranies(overview.month_total(tenant))
+
+    @admin.display(description='Account', ordering='paid_until')
+    def account(self, tenant):
+        return overview.standing(tenant, timezone.localdate())
 
     @admin.display(description='Members', ordering='_members')
     def member_count(self, tenant):
@@ -179,53 +217,20 @@ class TenantAdmin(admin.ModelAdmin):
     def client_count(self, tenant):
         return tenant._clients
 
-    @admin.action(description='Register a monthly payment (extend one month, restore access)')
-    def register_monthly_payment(self, request, queryset):
-        self._register_payment(request, queryset, months=1)
+    def get_urls(self):
+        return [
+            path(
+                '<int:tenant_id>/register-payment/',
+                self.admin_site.admin_view(partial(register_payment_page, self)),
+                name='tenancy_tenant_register_payment',
+            ),
+            *super().get_urls(),
+        ]
 
-    @admin.action(description='Register 3 months paid ahead (extend three months, restore access)')
-    def register_three_months(self, request, queryset):
-        self._register_payment(request, queryset, months=3)
-
-    @admin.action(description='Register 6 months paid ahead (extend six months, restore access)')
-    def register_six_months(self, request, queryset):
-        self._register_payment(request, queryset, months=6)
-
-    def _register_payment(self, request, queryset, months):
-        """
-        What a confirmed bank transfer does. Kept as an action rather than left to
-        editing the date by hand because this is the one thing that happens every
-        month, for every tenant, forever -- and typing a date is where somebody
-        eventually types the wrong year.
-
-        Extending from today when the period already lapsed is a decision, not an
-        oversight: a tenant who paid late does not owe us the days they spent
-        locked out. Paying early, on the other hand, stacks on top of what is
-        left, so nobody is punished for being punctual.
-
-        Several months are counted from the original day in one step (add_months),
-        never as one month chained N times: chaining from the 31st drifts to the
-        28th and stays there.
-
-        On a tenant with no paid_until this STARTS its clock from today: that is
-        how a new paying tenant begins. So it is never the action for a founder
-        or courtesy account -- leave those NULL and they never expire.
-        """
-        today = timezone.localdate()
-        restored = 0
-
-        for tenant in queryset:
-            tenant.paid_until = add_months(max(tenant.paid_until or today, today), months)
-            fields = ['paid_until', 'updated_at']
-            # Only ever lifts a suspension. A CLOSED tenant left the platform and
-            # does not come back through a payment.
-            if tenant.status == Tenant.Status.SUSPENDED:
-                tenant.status = Tenant.Status.ACTIVE
-                fields.append('status')
-                restored += 1
-            tenant.save(update_fields=fields)
-
-        self.message_user(request, f'{len(queryset)} tenant(s) extended, {restored} reactivated.')
+    @admin.display(description='')
+    def register_link(self, tenant):
+        url = reverse('admin:tenancy_tenant_register_payment', args=[tenant.pk])
+        return format_html('<a href="{}">Register payment</a>', url)
 
     @admin.action(description='Suspend (cut off access, keep the data)')
     def suspend(self, request, queryset):
@@ -260,3 +265,39 @@ class TenantAdmin(admin.ModelAdmin):
                 f'{", ".join(lapsed)}. Register the payment instead.',
                 level='WARNING',
             )
+
+
+@admin.register(KyoPayment)
+class KyoPaymentAdmin(admin.ModelAdmin):
+    """
+    Read-only. These are the records tax and refunds rest on, so a wrong one is
+    answered with another row or a refund, never edited or deleted.
+    """
+
+    list_display = ('paid_on', 'tenant_name', 'received', 'months', 'paid_until_after', 'reference', 'refund_kind')
+    list_filter = ('refund_kind', 'months')
+    search_fields = ('tenant_name', 'reference')
+    date_hierarchy = 'paid_on'
+
+    @admin.display(description='Amount', ordering='amount')
+    def received(self, payment):
+        return guaranies(payment.amount)
+
+    def get_urls(self):
+        return [
+            path(
+                '<int:payment_id>/refund/',
+                self.admin_site.admin_view(partial(refund_page, self)),
+                name='tenancy_kyopayment_refund',
+            ),
+            *super().get_urls(),
+        ]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

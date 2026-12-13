@@ -1,0 +1,8 @@
+{% extends "admin/change_form.html" %}
+{% block object-tools-items %}
+<li><a href="{% url 'admin:tenancy_tenant_register_payment' original.pk %}">Register payment</a></li>
+<li><a href="{% url 'admin:scheduling_client_changelist' %}?tenant__id__exact={{ original.pk }}">Clients</a></li>
+<li><a href="{% url 'admin:scheduling_appointment_changelist' %}?tenant__id__exact={{ original.pk }}">Appointments</a></li>
+<li><a href="{% url 'admin:scheduling_outboundmessage_changelist' %}?tenant__id__exact={{ original.pk }}">WhatsApp sent</a></li>
+{{ block.super }}
+{% endblock %}

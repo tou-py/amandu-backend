@@ -26,7 +26,7 @@ class CustomUserAdmin(UserAdmin):
 
     fieldsets = (
         (None, {'fields': ('email', 'password')}),
-        (_('Personal info'), {'fields': ('first_name', 'last_name')}),
+        (_('Personal info'), {'fields': ('first_name', 'last_name', 'phone')}),
         (_('Agenda'), {'fields': ('reminder_lead',)}),
         (
             _('Permissions'),
@@ -40,7 +40,7 @@ class CustomUserAdmin(UserAdmin):
                 ),
             },
         ),
-        (_('Important dates'), {'fields': ('last_login', 'created_at', 'updated_at')}),
+        (_('Important dates'), {'fields': ('email_verified_at', 'last_login', 'created_at', 'updated_at')}),
     )
     add_fieldsets = (
         (
@@ -51,19 +51,24 @@ class CustomUserAdmin(UserAdmin):
             },
         ),
     )
-    list_display = ('email', 'first_name', 'last_name', 'works_at', 'is_active', 'is_staff')
+    list_display = ('email', 'first_name', 'last_name', 'works_at', 'verified', 'last_login', 'is_active')
     # Filtering people by the tenant they work for is how support starts: the
     # caller says the name of their business, never their own email.
-    list_filter = ('is_active', 'is_staff', 'is_superuser', 'memberships__tenant')
-    search_fields = ('email', 'first_name', 'last_name')
+    list_filter = ('is_active', ('email_verified_at', admin.EmptyFieldListFilter), 'is_staff', 'is_superuser', 'memberships__tenant')
+    search_fields = ('email', 'first_name', 'last_name', 'phone', 'memberships__tenant__name')
     ordering = ('email',)
-    readonly_fields = ('last_login', 'created_at', 'updated_at')
+    readonly_fields = ('email_verified_at', 'last_login', 'created_at', 'updated_at')
     inlines = (MembershipInline,)
 
     def get_queryset(self, request):
         # works_at walks the memberships of every row on the page; without this
         # that is two queries per user.
         return super().get_queryset(request).prefetch_related('memberships__tenant')
+
+    @admin.display(boolean=True, description='Verified', ordering='email_verified_at')
+    def verified(self, user):
+        """Read-only on purpose: opening the mailed link also starts the trial."""
+        return user.email_verified_at is not None
 
     @admin.display(description='Works at')
     def works_at(self, user):

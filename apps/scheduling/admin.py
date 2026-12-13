@@ -68,7 +68,7 @@ class CategoryAdmin(TenantOwnedAdmin):
 
 @admin.register(Service)
 class ServiceAdmin(TenantOwnedAdmin):
-    list_display = ('name', 'tenant', 'duration', 'category', 'created_at')
+    list_display = ('name', 'tenant', 'price', 'duration', 'category', 'created_at')
     list_filter = (('tenant', admin.RelatedOnlyFieldListFilter), 'category')
     search_fields = ('name', 'tenant__name')
     autocomplete_fields = ('category',)
