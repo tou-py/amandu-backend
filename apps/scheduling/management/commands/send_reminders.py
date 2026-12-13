@@ -85,6 +85,19 @@ WAKING_HOURS = range(8, 21)
 EXPIRED_REASON = 'Vencida sin respuesta'
 
 
+def with_access(member):
+    """
+    Filters keeping only rows whose `member` (a path to a Membership) can still
+    open the agenda. Losing access does not unsubscribe their phone, and every
+    push names clients: whoever the API refuses must not be sent them either.
+    """
+    return {
+        f'{member}__status': Membership.Status.ACTIVE,
+        f'{member}__user__is_active': True,
+        f'{member}__tenant__status': Tenant.Status.ACTIVE,
+    }
+
+
 class Command(BaseCommand):
     help = (
         'Suspend lapsed tenants, file the daily plan digest, push appointment '
@@ -292,6 +305,7 @@ class Command(BaseCommand):
                 # passed while the cron was down still gets its late reminder, and
                 # one whose time has come and gone drops out on its own.
                 start__gt=now,
+                **with_access('professional'),
             )
             .annotate(
                 # Subtracted by Postgres as timestamptz - interval. Doing it here
@@ -339,7 +353,7 @@ class Command(BaseCommand):
         """
         pending = (
             Notification.objects
-            .filter(pushed_at__isnull=True)
+            .filter(pushed_at__isnull=True, **with_access('recipient'))
             .select_related(
                 'recipient__user', 'actor__user', 'appointment__service', 'appointment__tenant',
             )
