@@ -25,6 +25,9 @@ FACTURACION_EXTRA = 7_000  # Each document past the included ones.
 NOTICE_DAYS = 3
 READ_ONLY_DAYS = 3
 TRIAL_DAYS = 14
+# Days after a payment in which the business may ask for all of it back. The
+# refund policy promises it: must match `arrepentimiento` in kyo-landing's legal.js.
+REFUND_DAYS = 7
 
 OK = 'ok'
 DUE = 'due'
