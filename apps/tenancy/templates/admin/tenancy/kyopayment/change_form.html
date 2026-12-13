@@ -1,0 +1,7 @@
+{% extends "admin/change_form.html" %}
+{% block object-tools-items %}
+{% if original and not original.refunded_on and perms.tenancy.change_kyopayment %}
+<li><a href="{% url 'admin:tenancy_kyopayment_refund' original.pk %}">Refund</a></li>
+{% endif %}
+{{ block.super }}
+{% endblock %}

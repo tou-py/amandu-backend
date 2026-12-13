@@ -1,4 +1,8 @@
-"""The admin's money pages: registering what a business paid Kyo."""
+"""The admin's money pages: what a business paid Kyo, and giving it back."""
+import logging
+from datetime import timedelta
+from smtplib import SMTPException
+
 from django import forms
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
@@ -9,10 +13,13 @@ from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.accounts.emails import send_refund_email
 from apps.accounts.models import Membership
 from apps.commons.form_fields import GuaraniesField, PastDateField, guaranies
 from apps.tenancy import payments, pricing
-from apps.tenancy.models import Tenant
+from apps.tenancy.models import KyoPayment, Tenant
+
+logger = logging.getLogger(__name__)
 
 # What the register page offers. 0 is a transfer that bought nothing.
 MONTHS = (1, 3, 6, 0)
@@ -83,4 +90,63 @@ def register_payment_page(model_admin, request, tenant_id):
         'submit': 'Register payment',
         'back': reverse('admin:tenancy_tenant_change', args=[tenant.pk]),
         'opts': Tenant._meta,
+    })
+
+
+class RefundForm(forms.Form):
+    kind = forms.ChoiceField(widget=forms.RadioSelect, choices=[
+        (KyoPayment.Refund.WITHDRAWAL, 'They changed their mind: all of it, and the account goes back'),
+        (KyoPayment.Refund.EXCESS, 'Paid twice or too much: the account does not move'),
+    ])
+    amount = GuaraniesField(label='Amount to give back (Gs.)')
+    requested_on = PastDateField(label='They asked on', help_text='This date decides whether they were in time.')
+    refunded_on = PastDateField(label='Transferred back on')
+    reference = forms.CharField(max_length=80, required=False, help_text="The bank's reference, sent to the owner.")
+
+
+def _told_the_owner(payment) -> bool:
+    """The refund is already saved: a mail server that fails must not hide it."""
+    try:
+        return bool(send_refund_email(payment))
+    except (SMTPException, OSError):
+        logger.exception('Refund email failed for payment %s', payment.pk)
+        return False
+
+
+def refund_page(model_admin, request, payment_id):
+    if not request.user.has_perm('tenancy.change_kyopayment'):
+        raise PermissionDenied
+    payment = KyoPayment.objects.select_related('tenant').filter(pk=payment_id).first()
+    if payment is None:
+        raise Http404
+    today = timezone.localdate()
+
+    form = RefundForm(request.POST or None, initial={
+        'kind': KyoPayment.Refund.WITHDRAWAL if payment.months else KyoPayment.Refund.EXCESS,
+        'amount': payment.amount, 'requested_on': today, 'refunded_on': today,
+    })
+    if request.method == 'POST' and form.is_valid():
+        try:
+            payment = payments.refund_payment(payment, refunded_by=request.user, **form.cleaned_data)
+        except payments.RefundRefused as refusal:
+            form.add_error(None, str(refusal))
+        else:
+            messages.success(request, f'{guaranies(payment.refund_amount)} back to {payment.tenant_name}, recorded.')
+            if not _told_the_owner(payment):
+                messages.warning(request, 'No email went out. Tell the owner yourself.')
+            return redirect('admin:tenancy_kyopayment_change', payment.pk)
+
+    before = f'{payment.paid_until_before:%d/%m/%Y}' if payment.paid_until_before else 'no date: it would never expire'
+    return TemplateResponse(request, 'admin/kyo/payment_form.html', {
+        **model_admin.admin_site.each_context(request),
+        'title': f'Refund: {payment.tenant_name}',
+        'form': form,
+        'facts': [
+            ('Paid', f'{guaranies(payment.amount)} on {payment.paid_on:%d/%m/%Y}, for {payment.months} month(s)'),
+            ('Last day to ask', f'{payment.paid_on + timedelta(days=pricing.REFUND_DAYS):%d/%m/%Y}'),
+            ('Account goes back to', before if payment.months else 'This payment did not move it'),
+        ],
+        'submit': 'Record the refund',
+        'back': reverse('admin:tenancy_kyopayment_change', args=[payment.pk]),
+        'opts': KyoPayment._meta,
     })

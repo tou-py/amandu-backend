@@ -1,0 +1,10 @@
+{% extends 'emails/base.html' %}
+
+{% block title %}Te devolvimos {{ amount }}{% endblock %}
+
+{% block content %}
+<h1 style="margin:0 0 12px;font-size:22px;line-height:1.25;font-weight:700;letter-spacing:-0.01em;color:#1c1917;">Te devolvimos {{ amount }}</h1>
+<p style="margin:0;">Se lo transferimos a <strong style="color:#1c1917;">{{ tenant_name }}</strong> el {{ day }}.{% if reference %} Referencia: {{ reference }}.{% endif %}</p>
+{% endblock %}
+
+{% block footer %}Recibiste este correo porque sos dueño de {{ tenant_name }} en Kyo.{% endblock %}

@@ -15,7 +15,7 @@ from django.utils.html import format_html
 from apps.accounts.models import Invitation, Membership
 from apps.tenancy import pricing
 from apps.tenancy.models import KyoPayment, Tenant
-from apps.tenancy.payment_admin import register_payment_page
+from apps.tenancy.payment_admin import refund_page, register_payment_page
 
 
 class TenantOwnedAdminForm(forms.ModelForm):
@@ -239,6 +239,16 @@ class KyoPaymentAdmin(admin.ModelAdmin):
     list_filter = ('refund_kind', 'months')
     search_fields = ('tenant_name', 'reference')
     date_hierarchy = 'paid_on'
+
+    def get_urls(self):
+        return [
+            path(
+                '<int:payment_id>/refund/',
+                self.admin_site.admin_view(partial(refund_page, self)),
+                name='tenancy_kyopayment_refund',
+            ),
+            *super().get_urls(),
+        ]
 
     def has_add_permission(self, request):
         return False
