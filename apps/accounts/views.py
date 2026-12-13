@@ -28,6 +28,7 @@ from apps.accounts.serializers import (
     NotificationSerializer,
     PasswordResetConfirmSerializer,
     PushDeviceSerializer,
+    PushSeenSerializer,
     PushSubscriptionSerializer,
     PushTestResultSerializer,
     SessionSerializer,
@@ -141,13 +142,18 @@ class PushSubscriptionView(APIView):
     PushDeviceView, by id.
 
     GET lists the caller's devices without their endpoints (a secret).
+
+    PATCH is a subscribed browser saying it is still in use, on every launch.
+    It never creates: a device removed from the list answers `registered: false`
+    and unsubscribes itself. In the body, not a 404, because a proxy answers 404
+    while the API redeploys and that must not silence anyone.
     """
 
     permission_classes = (IsAuthenticated,)
 
     @extend_schema(responses=PushDeviceSerializer(many=True))
     def get(self, request):
-        devices = PushSubscription.objects.filter(user=request.user).order_by('-created_at')
+        devices = PushSubscription.objects.in_use().filter(user=request.user).order_by('-created_at')
         return Response(PushDeviceSerializer(devices, many=True).data)
 
     @extend_schema(
@@ -161,6 +167,16 @@ class PushSubscriptionView(APIView):
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @extend_schema(request=PushSeenSerializer, responses=PushSeenSerializer)
+    def patch(self, request):
+        serializer = PushSeenSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        # The user too, like POST: a shared device follows whoever is signed in.
+        registered = PushSubscription.objects.filter(
+            endpoint=serializer.validated_data['endpoint']
+        ).update(user=request.user, last_seen_at=timezone.now())
+        return Response({'registered': bool(registered)})
 
 
 class PushDeviceView(APIView):
@@ -202,7 +218,7 @@ class PushTestView(APIView):
             'url': '/perfil',
             'tag': 'push-test',
         }
-        devices = list(PushSubscription.objects.filter(user=request.user))
+        devices = list(PushSubscription.objects.in_use().filter(user=request.user))
         sent = sum(Command().deliver(device, payload) for device in devices)
         return Response({'sent': sent, 'devices': len(devices)})
 

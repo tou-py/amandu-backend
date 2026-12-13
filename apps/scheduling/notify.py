@@ -16,7 +16,8 @@ Two channels:
     own WhatsApp. Filed here as an OutboundMessage. Never to the team: they have
     push.
 
-One rule for everyone: nobody is told about what they did themselves.
+Two rules for everyone: nobody is told about what they did themselves, and
+nothing is filed for a suspended member.
 
 Called inside the transaction that made the change, so a turno and its notices
 exist together or not at all.
@@ -141,6 +142,7 @@ def notify(event, *, appointment=None, tenant=None, actor=None, previous=None, d
         recipients = [
             recipient for recipient in _audience(audience, tenant, appointment, previous)
             if recipient is not None and recipient.pk not in told
+            and recipient.status == Membership.Status.ACTIVE
         ]
         told |= {recipient.pk for recipient in recipients}
         if verb in REPLACES:

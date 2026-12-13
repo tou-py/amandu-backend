@@ -20,6 +20,7 @@ from django.utils import timezone
 from pywebpush import WebPushException
 
 from apps.accounts.models import Membership, Notification, PushSubscription
+from apps.scheduling import notify
 from apps.scheduling.models import Appointment, Category, Client, Plan, Service, Subscription
 from apps.tenancy.models import Tenant
 
@@ -231,6 +232,30 @@ def test_the_payload_reads_in_the_tenants_timezone(booking, subscription, sent, 
     assert 'Ana' in payload
 
 
+def test_a_reminder_asks_to_wake_the_phone_and_knows_when_it_is_stale(
+    booking, subscription, sent, salon
+):
+    """Normal urgency may wait for a sleeping phone to wake up on its own. One
+    shown after the start anyway needs the hour to say so (sw.ts)."""
+    appointment = booking(minutes=20)
+    local = appointment.start.astimezone(ZoneInfo(salon.timezone))
+
+    call_command('send_reminders')
+
+    assert sent.call_args.kwargs['headers'] == {'Urgency': 'high'}
+    payload = json.loads(sent.call_args.kwargs['data'])
+    assert datetime.fromisoformat(payload['start']) == appointment.start
+    assert payload['late_title'] == f'Este turno era a las {local:%H:%M}'
+
+
+def test_other_notices_do_not_ask_for_urgency(cancellation, subscription, sent):
+    cancellation()
+
+    call_command('send_reminders')
+
+    assert sent.call_args.kwargs['headers'] == {'Urgency': 'normal'}
+
+
 @pytest.mark.parametrize('status_code', [404, 410])
 def test_prunes_a_subscription_the_push_service_reports_gone(
     booking, subscription, sent, status_code
@@ -261,6 +286,132 @@ def test_keeps_the_subscription_when_the_push_service_merely_errors(
     call_command('send_reminders')
 
     assert PushSubscription.objects.filter(pk=subscription.pk).exists()
+
+
+@pytest.fixture
+def laptop(stylist):
+    return PushSubscription.objects.create(
+        user=stylist, endpoint='https://push.example.com/laptop', p256dh='k', auth='a'
+    )
+
+
+def failing_phone(sent, error, times):
+    """The laptop always accepts; the phone raises `error` its first `times`
+    tries. Returns the endpoints tried, in order."""
+    tried = []
+
+    def push(subscription_info, **kwargs):
+        endpoint = subscription_info['endpoint']
+        tried.append(endpoint)
+        if endpoint.endswith('/abc') and tried.count(endpoint) <= times:
+            raise error
+
+    sent.side_effect = push
+    return tried
+
+
+@pytest.mark.parametrize('notice', ['reminder', 'cancellation'])
+def test_retries_the_device_that_failed_while_another_accepted(
+    booking, cancellation, subscription, laptop, sent, notice
+):
+    """One acceptance marks the row as sent, so no later sweep comes back for
+    the phone: this run is its only other chance."""
+    booking(minutes=20) if notice == 'reminder' else cancellation()
+    tried = failing_phone(sent, TimeoutError('slow'), times=1)
+
+    call_command('send_reminders')
+    call_command('send_reminders')
+
+    assert tried.count(subscription.endpoint) == 2
+    assert tried.count(laptop.endpoint) == 1
+
+
+@pytest.mark.parametrize('gone', ['member', 'account', 'tenant_suspended', 'tenant_closed'])
+def test_nothing_reaches_the_phone_of_someone_without_access(
+    booking, cancellation, subscription, salon, stylist, sent, gone
+):
+    """Their phone is still subscribed, and every notice names clients. The
+    rows stay unsent, so access given back brings back what is still ahead."""
+    appointment = booking(minutes=20)
+    cancellation()
+    if gone == 'member':
+        stylist.memberships.update(status=Membership.Status.SUSPENDED)
+    elif gone == 'account':
+        stylist.is_active = False
+        stylist.save(update_fields=['is_active'])
+    else:
+        Tenant.objects.filter(pk=salon.pk).update(status=gone.removeprefix('tenant_'))
+
+    call_command('send_reminders')
+
+    assert sent.call_count == 0
+    appointment.refresh_from_db()
+    assert appointment.reminder_sent_at is None
+
+
+def test_nothing_is_filed_for_a_suspended_member(salon, stylist, booking):
+    """Who booked a turno hears of changes to it, but not after leaving: months
+    of notices would be waiting the day they come back."""
+    appointment = booking(minutes=600)
+    Membership.objects.filter(user=stylist).update(status=Membership.Status.SUSPENDED)
+    appointment.refresh_from_db()
+
+    notify.notify(notify.CANCELLED, appointment=appointment)
+
+    assert not Notification.objects.exists()
+
+
+def test_suspended_in_one_business_still_hears_from_the_other(
+    booking, subscription, stylist, sent
+):
+    booking(minutes=20)
+    other = Tenant.objects.create(name='Otro', slug='otro')
+    Membership.objects.create(user=stylist, tenant=other, status=Membership.Status.SUSPENDED)
+
+    call_command('send_reminders')
+
+    assert sent.call_count == 1
+
+
+def test_a_device_nobody_opened_in_two_months_is_skipped(
+    booking, cancellation, subscription, laptop, sent
+):
+    """An uninstalled app never says goodbye, and its push service may go on
+    accepting messages for it."""
+    subscription.last_seen_at = timezone.now() - timedelta(days=61)
+    subscription.save(update_fields=['last_seen_at'])
+    booking(minutes=20)
+    cancellation()
+
+    call_command('send_reminders')
+
+    endpoints = [call.kwargs['subscription_info']['endpoint'] for call in sent.call_args_list]
+    assert endpoints == [laptop.endpoint] * 2
+    assert PushSubscription.objects.filter(pk=subscription.pk).exists()
+
+
+def test_a_device_that_is_gone_is_not_retried(booking, subscription, laptop, sent):
+    response = type('Response', (), {'status_code': 410})()
+    booking(minutes=20)
+    tried = failing_phone(sent, WebPushException('gone', response=response), times=9)
+
+    call_command('send_reminders')
+
+    assert tried.count(subscription.endpoint) == 1
+
+
+def test_when_every_device_fails_the_next_sweep_is_the_retry(booking, subscription, sent):
+    """Retrying here too would double the time an outage holds the lock."""
+    appointment = booking(minutes=20)
+    tried = failing_phone(sent, TimeoutError('slow'), times=1)
+
+    call_command('send_reminders')
+    assert len(tried) == 1
+
+    call_command('send_reminders')
+    assert len(tried) == 2
+    appointment.refresh_from_db()
+    assert appointment.reminder_sent_at is not None
 
 
 # --------------------------------------------------------------- notifications

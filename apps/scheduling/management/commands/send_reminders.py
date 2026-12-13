@@ -45,12 +45,12 @@ from django.core.cache import cache
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.db.models.deletion import ProtectedError
-from django.db.models import DateTimeField, ExpressionWrapper, F
+from django.db.models import DateTimeField, ExpressionWrapper, F, Prefetch
 from django.utils import timezone
 from pywebpush import WebPushException, webpush
 
 from apps.accounts import signup
-from apps.accounts.models import Membership, Notification
+from apps.accounts.models import Membership, Notification, PushSubscription
 from apps.scheduling import billing
 from apps.scheduling import notify
 from apps.scheduling.models import Appointment
@@ -83,6 +83,25 @@ ESCALATE_AFTER = timedelta(hours=2)
 # Local hours a manager may be told about a waiting request: never at night.
 WAKING_HOURS = range(8, 21)
 EXPIRED_REASON = 'Vencida sin respuesta'
+
+
+def with_access(member):
+    """
+    Filters keeping only rows whose `member` (a path to a Membership) can still
+    open the agenda. Losing access does not unsubscribe their phone, and every
+    push names clients: whoever the API refuses must not be sent them either.
+    """
+    return {
+        f'{member}__status': Membership.Status.ACTIVE,
+        f'{member}__user__is_active': True,
+        f'{member}__tenant__status': Tenant.Status.ACTIVE,
+    }
+
+
+def devices_in_use(member):
+    return Prefetch(
+        f'{member}__user__push_subscriptions', queryset=PushSubscription.objects.in_use()
+    )
 
 
 class Command(BaseCommand):
@@ -292,6 +311,7 @@ class Command(BaseCommand):
                 # passed while the cron was down still gets its late reminder, and
                 # one whose time has come and gone drops out on its own.
                 start__gt=now,
+                **with_access('professional'),
             )
             .annotate(
                 # Subtracted by Postgres as timestamptz - interval. Doing it here
@@ -304,7 +324,7 @@ class Command(BaseCommand):
             )
             .filter(notify_at__lte=now)
             .select_related('professional__user', 'service', 'tenant')
-            .prefetch_related('clients', 'professional__user__push_subscriptions')
+            .prefetch_related('clients', devices_in_use('professional'))
         )
 
         due_count = reminded = 0
@@ -318,12 +338,9 @@ class Command(BaseCommand):
                 continue
 
             payload = self.payload(appointment)
-            # A list, not a generator inside any(): every device this person
-            # registered must be tried, both so the reminder reaches the phone
-            # AND the laptop, and so a dead subscription behind a live one still
-            # gets pruned. any() over a generator would stop at the first hit.
-            delivered = [self.deliver(subscription, payload) for subscription in subscriptions]
-            if any(delivered):
+            # High: worthless once the turn starts, and Android may hold a normal
+            # one until the phone wakes up on its own.
+            if self.deliver_all(subscriptions, payload, urgency='high'):
                 appointment.reminder_sent_at = timezone.now()
                 appointment.save(update_fields=['reminder_sent_at', 'updated_at'])
                 reminded += 1
@@ -342,11 +359,11 @@ class Command(BaseCommand):
         """
         pending = (
             Notification.objects
-            .filter(pushed_at__isnull=True)
+            .filter(pushed_at__isnull=True, **with_access('recipient'))
             .select_related(
                 'recipient__user', 'actor__user', 'appointment__service', 'appointment__tenant',
             )
-            .prefetch_related('recipient__user__push_subscriptions')
+            .prefetch_related(devices_in_use('recipient'))
         )
 
         due_count = pushed = 0
@@ -361,8 +378,7 @@ class Command(BaseCommand):
                 continue
 
             payload = self.notification_payload(notification)
-            delivered = [self.deliver(subscription, payload) for subscription in subscriptions]
-            if any(delivered):
+            if self.deliver_all(subscriptions, payload):
                 notification.pushed_at = timezone.now()
                 notification.save(update_fields=['pushed_at'])
                 pushed += 1
@@ -388,6 +404,10 @@ class Command(BaseCommand):
             # slots due on the same sweep collapsed into one visible notification,
             # because a shared tag means "replace", not "stack".
             'tag': f'appointment-{appointment.pk}',
+            # A phone can still sit on a push past its ttl. Shown after `start`,
+            # the service worker swaps the title for this one.
+            'start': appointment.start.isoformat(),
+            'late_title': f'Este turno era a las {local_start:%H:%M}',
         }
 
     def notification_payload(self, notification):
@@ -526,7 +546,26 @@ class Command(BaseCommand):
             'tag': f'notification-{notification.pk}',
         }
 
-    def deliver(self, subscription, payload):
+    def deliver_all(self, subscriptions, payload, urgency='normal'):
+        """
+        Try every device this person registered; True when at least one accepted.
+
+        One acceptance marks the row as sent and no later sweep returns to it, so
+        a device that failed beside it gets its second chance here. When all
+        failed the row stays unsent and the next sweep is the retry.
+
+        ponytail: one immediate retry, so an outage of one push service still
+        loses that device's notice. Track delivery per device if logs show it.
+        """
+        failed = [one for one in subscriptions if not self.deliver(one, payload, urgency)]
+        if len(failed) == len(subscriptions):
+            return False
+        for subscription in failed:
+            if subscription.pk:  # None once deliver() pruned it
+                self.deliver(subscription, payload, urgency)
+        return True
+
+    def deliver(self, subscription, payload, urgency='normal'):
         """True when the push service accepted the message. Prunes the
         subscription when it answers that the browser is gone."""
         try:
@@ -537,6 +576,7 @@ class Command(BaseCommand):
                 vapid_claims={'sub': settings.VAPID_SUBJECT},
                 # WNS (Edge/Windows) rejects TTL=0 with 400; FCM and Mozilla accept it.
                 ttl=1800,
+                headers={'Urgency': urgency},
                 # Unset, this waited on the TCP connection forever: one endpoint
                 # that accepts the connection and never answers used to freeze
                 # the whole sweep, appointment after appointment, run after run.

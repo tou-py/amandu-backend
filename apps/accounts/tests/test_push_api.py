@@ -4,6 +4,7 @@ from unittest import mock
 
 import pytest
 from django.urls import reverse
+from django.utils import timezone
 
 from apps.accounts.models import Notification, PushSubscription
 from apps.commons.tests.helpers import api
@@ -156,3 +157,32 @@ def test_a_test_notice_rings_every_device_and_files_nothing(user):
     assert res.data == {'sent': 2, 'devices': 2}
     assert push.call_count == 2
     assert not Notification.objects.exists()
+
+
+# -- Devices still in use --------------------------------------------------------
+
+def test_opening_kyo_brings_an_idle_device_back(user):
+    api(user).post(PUSH_URL, SUBSCRIPTION, format='json')
+    PushSubscription.objects.update(last_seen_at=timezone.now() - timedelta(days=61))
+    assert api(user).get(PUSH_URL).data == []
+
+    res = api(user).patch(PUSH_URL, {'endpoint': SUBSCRIPTION['endpoint']}, format='json')
+
+    assert res.status_code == 200
+    assert res.data == {'registered': True}
+    assert len(api(user).get(PUSH_URL).data) == 1
+
+
+def test_a_removed_device_is_told_so_and_not_added_back(user):
+    res = api(user).patch(PUSH_URL, {'endpoint': SUBSCRIPTION['endpoint']}, format='json')
+
+    assert res.data == {'registered': False}
+    assert not PushSubscription.objects.exists()
+
+
+def test_a_shared_device_follows_whoever_opens_it(user, other):
+    api(user).post(PUSH_URL, SUBSCRIPTION, format='json')
+
+    api(other).patch(PUSH_URL, {'endpoint': SUBSCRIPTION['endpoint']}, format='json')
+
+    assert PushSubscription.objects.get().user == other
