@@ -144,6 +144,11 @@ class TenantAdmin(admin.ModelAdmin):
         ('Timestamps', {'fields': ('created_at', 'updated_at')}),
     )
 
+    def save_model(self, request, obj, form, change):
+        # Caja needs Cobros (a CHECK): dropping one drops the other, as the API does.
+        obj.addon_caja = obj.addon_caja and obj.addon_cobros
+        super().save_model(request, obj, form, change)
+
     def get_queryset(self, request):
         # distinct=True on both, and it is not decoration: two joins in one query
         # multiply each other, so a tenant with 3 members and 40 clients would
