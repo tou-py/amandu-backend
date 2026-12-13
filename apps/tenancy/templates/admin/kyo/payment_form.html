@@ -1,0 +1,43 @@
+{% extends "admin/base_site.html" %}
+{% load static admin_urls %}
+{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'admin/css/forms.css' %}">{% endblock %}
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">Home</a> &rsaquo;
+  <a href="{% url opts|admin_urlname:'changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a> &rsaquo; {{ title }}
+</div>
+{% endblock %}
+{% block content %}
+<div id="content-main">
+  {% if choices %}
+  <p>
+    {% for label, months, current in choices %}
+    {% if current %}<strong aria-current="page">{{ label }}</strong>{% else %}<a href="?months={{ months }}">{{ label }}</a>{% endif %}{% if not forloop.last %} &middot; {% endif %}
+    {% endfor %}
+  </p>
+  {% endif %}
+  <table>
+    <tbody>
+      {% for label, value in facts %}<tr><th scope="row">{{ label }}</th><td>{{ value }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  <form method="post" novalidate>
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    <fieldset class="module aligned">
+      {% for field in form.visible_fields %}
+      <div class="form-row{% if field.errors %} errors{% endif %}">
+        {{ field.errors }}
+        {{ field.label_tag }} {{ field }}
+        {% if field.help_text %}<div class="help">{{ field.help_text }}</div>{% endif %}
+      </div>
+      {% endfor %}
+      {% for field in form.hidden_fields %}{{ field }}{% endfor %}
+    </fieldset>
+    <div class="submit-row">
+      <input type="submit" class="default" value="{{ submit }}">
+      <a href="{{ back }}" class="closelink">Cancel</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

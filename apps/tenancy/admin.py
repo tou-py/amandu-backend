@@ -1,7 +1,9 @@
+from functools import partial
+
 from django import forms
 from django.contrib import admin
 from django.db.models import Count, Q
-from django.urls import reverse
+from django.urls import path, reverse
 from django.utils import timezone
 from django.utils.html import format_html
 
@@ -11,8 +13,9 @@ from django.utils.html import format_html
 # answer, and it cannot be answered without the join row. Models only; importing
 # apps.accounts.admin from here would be a real cycle.
 from apps.accounts.models import Invitation, Membership
-from apps.tenancy import payments, pricing
+from apps.tenancy import pricing
 from apps.tenancy.models import KyoPayment, Tenant
+from apps.tenancy.payment_admin import register_payment_page
 
 
 class TenantOwnedAdminForm(forms.ModelForm):
@@ -114,7 +117,7 @@ class InvitationInline(admin.TabularInline):
 @admin.register(Tenant)
 class TenantAdmin(admin.ModelAdmin):
     list_display = (
-        'name', 'slug', 'status', 'paid_until', 'monthly_total',
+        'name', 'slug', 'status', 'paid_until', 'monthly_total', 'register_link',
         'member_count', 'client_count', 'timezone',
     )
     list_filter = ('status', 'addon_cobros', 'addon_reservas', 'addon_facturacion')
@@ -122,18 +125,15 @@ class TenantAdmin(admin.ModelAdmin):
     prepopulated_fields = {'slug': ('name',)}
     readonly_fields = ('created_at', 'updated_at')
     inlines = (MembershipInline, InvitationInline)
-    actions = (
-        'register_monthly_payment', 'register_three_months', 'register_six_months',
-        'suspend', 'reactivate',
-    )
+    actions = ('suspend', 'reactivate')
     fieldsets = (
         (None, {'fields': ('name', 'slug', 'status')}),
         ('Billing', {
             'fields': ('paid_until', 'trial_until', 'addon_cobros', 'addon_reservas', 'addon_facturacion'),
             'description': (
                 'Payment is a bank transfer confirmed by hand. Use the '
-                '"Register a monthly payment" action rather than editing the date: '
-                'it also lifts a suspension. Leave "Paid until" empty for founders and '
+                '"Register payment" link in the list rather than editing the date: it '
+                'keeps the record and lifts a suspension. Leave "Paid until" empty for founders and '
                 'courtesy accounts: they never expire, and their screens show the '
                 'agreement instead of list prices. The plan is not set here: it is Solo '
                 'with one member attending appointments and Equipo with more '
@@ -178,26 +178,20 @@ class TenantAdmin(admin.ModelAdmin):
     def client_count(self, tenant):
         return tenant._clients
 
-    @admin.action(description='Register a monthly payment (extend one month, restore access)')
-    def register_monthly_payment(self, request, queryset):
-        self._register_payment(request, queryset, months=1)
+    def get_urls(self):
+        return [
+            path(
+                '<int:tenant_id>/register-payment/',
+                self.admin_site.admin_view(partial(register_payment_page, self)),
+                name='tenancy_tenant_register_payment',
+            ),
+            *super().get_urls(),
+        ]
 
-    @admin.action(description='Register 3 months paid ahead (extend three months, restore access)')
-    def register_three_months(self, request, queryset):
-        self._register_payment(request, queryset, months=3)
-
-    @admin.action(description='Register 6 months paid ahead (extend six months, restore access)')
-    def register_six_months(self, request, queryset):
-        self._register_payment(request, queryset, months=6)
-
-    def _register_payment(self, request, queryset, months):
-        """What a confirmed bank transfer does: see payments.register_payment."""
-        for tenant in queryset:
-            total = sum(line['amount'] for line in pricing.monthly_lines(tenant, tenant._professionals))
-            payments.register_payment(
-                tenant, months=months, amount=total * months, paid_on=timezone.localdate(), recorded_by=request.user,
-            )
-        self.message_user(request, f'{len(queryset)} tenant(s) extended.')
+    @admin.display(description='')
+    def register_link(self, tenant):
+        url = reverse('admin:tenancy_tenant_register_payment', args=[tenant.pk])
+        return format_html('<a href="{}">Register payment</a>', url)
 
     @admin.action(description='Suspend (cut off access, keep the data)')
     def suspend(self, request, queryset):
