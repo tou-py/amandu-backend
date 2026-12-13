@@ -15,6 +15,13 @@ def test_the_amount_is_read_the_way_it_is_written_here(typed, amount):
     assert GuaraniesField().clean(typed) == amount
 
 
+def test_a_suggested_amount_shows_its_thousands_and_reads_back():
+    shown = GuaraniesField().prepare_value(1_150_000)
+
+    assert shown == '1.150.000'
+    assert GuaraniesField().clean(shown) == 1_150_000
+
+
 @pytest.mark.parametrize('typed', ['', '150.5', '15.00', '-5', 'mil'])
 def test_anything_else_is_refused(typed):
     with pytest.raises(ValidationError):

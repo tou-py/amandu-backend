@@ -17,6 +17,9 @@ class GuaraniesField(forms.IntegerField):
 
     widget = forms.TextInput(attrs={'inputmode': 'numeric', 'autocomplete': 'off'})
 
+    def prepare_value(self, value):
+        return f'{value:,}'.replace(',', '.') if isinstance(value, int) else value
+
     def to_python(self, value):
         text = str(value or '').strip()
         if re.fullmatch(r'\d{1,3}([.,\s]\d{3})+', text):
