@@ -13,7 +13,7 @@ from django.utils.html import format_html
 from apps.accounts.models import Invitation, Membership
 from apps.commons.dates import add_months, one_month_after  # noqa: F401 -- tests import it from here
 from apps.tenancy import pricing
-from apps.tenancy.models import Tenant
+from apps.tenancy.models import KyoPayment, Tenant
 
 
 class TenantOwnedAdminForm(forms.ModelForm):
@@ -260,3 +260,25 @@ class TenantAdmin(admin.ModelAdmin):
                 f'{", ".join(lapsed)}. Register the payment instead.',
                 level='WARNING',
             )
+
+
+@admin.register(KyoPayment)
+class KyoPaymentAdmin(admin.ModelAdmin):
+    """
+    Read-only. These are the records tax and refunds rest on, so a wrong one is
+    answered with another row or a refund, never edited or deleted.
+    """
+
+    list_display = ('paid_on', 'tenant_name', 'amount', 'months', 'paid_until_after', 'reference', 'refund_kind')
+    list_filter = ('refund_kind', 'months')
+    search_fields = ('tenant_name', 'reference')
+    date_hierarchy = 'paid_on'
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
