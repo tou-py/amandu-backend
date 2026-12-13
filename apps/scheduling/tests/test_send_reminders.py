@@ -373,6 +373,23 @@ def test_suspended_in_one_business_still_hears_from_the_other(
     assert sent.call_count == 1
 
 
+def test_a_device_nobody_opened_in_two_months_is_skipped(
+    booking, cancellation, subscription, laptop, sent
+):
+    """An uninstalled app never says goodbye, and its push service may go on
+    accepting messages for it."""
+    subscription.last_seen_at = timezone.now() - timedelta(days=61)
+    subscription.save(update_fields=['last_seen_at'])
+    booking(minutes=20)
+    cancellation()
+
+    call_command('send_reminders')
+
+    endpoints = [call.kwargs['subscription_info']['endpoint'] for call in sent.call_args_list]
+    assert endpoints == [laptop.endpoint] * 2
+    assert PushSubscription.objects.filter(pk=subscription.pk).exists()
+
+
 def test_a_device_that_is_gone_is_not_retried(booking, subscription, laptop, sent):
     response = type('Response', (), {'status_code': 410})()
     booking(minutes=20)

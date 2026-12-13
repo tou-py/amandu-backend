@@ -1,5 +1,16 @@
+from datetime import timedelta
+
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
+
+# How long a device may go without opening Kyo before notices stop going to it.
+IDLE_AFTER = timedelta(days=60)
+
+
+class PushSubscriptionQuerySet(models.QuerySet):
+    def in_use(self):
+        return self.filter(last_seen_at__gt=timezone.now() - IDLE_AFTER)
 
 
 class PushSubscription(models.Model):
@@ -44,6 +55,13 @@ class PushSubscription(models.Model):
     # notices go. Blank for rows from before it was asked.
     device = models.CharField(max_length=80, blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True)
+    # When this device last opened Kyo. The web has no "uninstalled" event, and
+    # push services may keep accepting messages for a device that is gone, so
+    # silence is the only sign of it. An idle row is skipped, not deleted:
+    # opening Kyo there again resumes its notices.
+    last_seen_at = models.DateTimeField(default=timezone.now)
+
+    objects = PushSubscriptionQuerySet.as_manager()
 
     class Meta:
         db_table = 'tb_push_subscription'

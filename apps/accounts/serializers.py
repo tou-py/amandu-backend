@@ -333,9 +333,15 @@ class PushSubscriptionSerializer(serializers.ModelSerializer):
                 'p256dh': keys['p256dh'],
                 'auth': keys['auth'],
                 'device': validated_data.get('device', ''),
+                'last_seen_at': timezone.now(),
             },
         )
         return subscription
+
+
+class PushSeenSerializer(serializers.Serializer):
+    endpoint = serializers.URLField(max_length=500, write_only=True)
+    registered = serializers.BooleanField(read_only=True)
 
 
 class PushDeviceSerializer(serializers.ModelSerializer):

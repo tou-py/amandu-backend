@@ -45,12 +45,12 @@ from django.core.cache import cache
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.db.models.deletion import ProtectedError
-from django.db.models import DateTimeField, ExpressionWrapper, F
+from django.db.models import DateTimeField, ExpressionWrapper, F, Prefetch
 from django.utils import timezone
 from pywebpush import WebPushException, webpush
 
 from apps.accounts import signup
-from apps.accounts.models import Membership, Notification
+from apps.accounts.models import Membership, Notification, PushSubscription
 from apps.scheduling import billing
 from apps.scheduling import notify
 from apps.scheduling.models import Appointment
@@ -96,6 +96,12 @@ def with_access(member):
         f'{member}__user__is_active': True,
         f'{member}__tenant__status': Tenant.Status.ACTIVE,
     }
+
+
+def devices_in_use(member):
+    return Prefetch(
+        f'{member}__user__push_subscriptions', queryset=PushSubscription.objects.in_use()
+    )
 
 
 class Command(BaseCommand):
@@ -318,7 +324,7 @@ class Command(BaseCommand):
             )
             .filter(notify_at__lte=now)
             .select_related('professional__user', 'service', 'tenant')
-            .prefetch_related('clients', 'professional__user__push_subscriptions')
+            .prefetch_related('clients', devices_in_use('professional'))
         )
 
         due_count = reminded = 0
@@ -357,7 +363,7 @@ class Command(BaseCommand):
             .select_related(
                 'recipient__user', 'actor__user', 'appointment__service', 'appointment__tenant',
             )
-            .prefetch_related('recipient__user__push_subscriptions')
+            .prefetch_related(devices_in_use('recipient'))
         )
 
         due_count = pushed = 0
