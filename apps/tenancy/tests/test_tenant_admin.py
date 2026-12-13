@@ -7,7 +7,7 @@ from django.utils import timezone
 
 from apps.tenancy import overview, pricing
 from apps.tenancy.models import Tenant
-from apps.tenancy.payments import register_payment
+from apps.tenancy.payments import refund_payment, register_payment
 
 pytestmark = pytest.mark.django_db
 
@@ -73,3 +73,28 @@ def test_a_business_shows_its_payments(admin_client, businesses):
 
     assert 'TRX-77' in html
     assert reverse('admin:tenancy_kyopayment_change', args=[payment.pk]) in html
+
+
+def test_the_home_lists_who_to_collect_from_most_overdue_first(admin_client, businesses):
+    collect = overview.home(timezone.localdate())['collect']
+
+    assert [row['tenant'].name for row in collect] == ['suspended', 'late', 'due']
+    html = admin_client.get(reverse('admin:index')).content.decode()
+    assert reverse('admin:tenancy_tenant_register_payment', args=[businesses['late'].pk]) in html
+
+
+def test_the_month_subtracts_what_went_back(businesses):
+    today = timezone.localdate()
+    for amount in (150_000, 100_000):
+        payment = register_payment(businesses['paying'], months=1, amount=amount, paid_on=today)
+    refund_payment(payment, kind='withdrawal', amount=100_000, requested_on=today, refunded_on=today)
+
+    assert overview.received_in_month(today) == 150_000
+
+
+def test_the_home_hides_the_money_from_who_may_not_see_it(client, django_user_model, businesses):
+    client.force_login(django_user_model.objects.create_user('s@example.com', 'pw', is_staff=True))
+
+    html = client.get(reverse('admin:index')).content.decode()
+
+    assert 'To collect' not in html

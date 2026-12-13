@@ -1,9 +1,11 @@
 """Where every business stands with Kyo, for the admin's list and its home page."""
 from datetime import timedelta
 
-from django.db.models import Count, F, Q
+from django.db.models import Count, F, Q, Sum
+from django.urls import reverse
 
 from apps.accounts.models import Membership
+from apps.commons.form_fields import guaranies
 from apps.tenancy import pricing
 from apps.tenancy.models import KyoPayment, Tenant
 
@@ -13,6 +15,9 @@ PROFESSIONALS = Count(
     filter=Q(memberships__status=Membership.Status.ACTIVE, memberships__attends_appointments=True),
     distinct=True,
 )
+
+# How long a business suspended for not paying stays on the list to chase.
+CHASE_DAYS = 60
 
 
 def month_total(tenant) -> int:
@@ -43,4 +48,36 @@ def standing_filters(today) -> dict:
         'trial': active & trial & Q(paid_until__gte=today),
         'paying': active & Q(paid_until__gte=today) & ~trial,
         'courtesy': active & Q(paid_until=None),
+    }
+
+
+def received_in_month(today) -> int:
+    """What arrived this month minus what went back this month."""
+    paid = KyoPayment.objects.filter(paid_on__year=today.year, paid_on__month=today.month)
+    back = KyoPayment.objects.filter(refunded_on__year=today.year, refunded_on__month=today.month)
+    return (paid.aggregate(n=Sum('amount'))['n'] or 0) - (back.aggregate(n=Sum('refund_amount'))['n'] or 0)
+
+
+def home(today) -> dict:
+    filters = standing_filters(today)
+    tenants = Tenant.objects.annotate(_professionals=PROFESSIONALS)
+    unpaid = Q(status=Tenant.Status.SUSPENDED, paid_until__range=(today - timedelta(days=CHASE_DAYS), today))
+    paying = list(tenants.filter(filters['paying']))
+    businesses = reverse('admin:tenancy_tenant_changelist')
+    return {
+        'figures': [
+            ('Received this month', guaranies(received_in_month(today)), reverse('admin:tenancy_kyopayment_changelist')),
+            ('Expected each month', guaranies(sum(map(month_total, paying))), ''),
+            ('Paying', len(paying), f'{businesses}?account=paying'),
+            ('On trial', tenants.filter(filters['trial']).count(), f'{businesses}?account=trial'),
+        ],
+        'collect': [
+            {
+                'tenant': tenant,
+                'standing': standing(tenant, today),
+                'month': guaranies(month_total(tenant)),
+                'whatsapp': str(tenant.phone).lstrip('+') if tenant.phone else '',
+            }
+            for tenant in tenants.filter(filters['late'] | filters['due'] | unpaid).order_by('paid_until', 'name')
+        ],
     }

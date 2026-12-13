@@ -18,6 +18,10 @@ from apps.tenancy import overview, pricing
 from apps.tenancy.models import KyoPayment, Tenant
 from apps.tenancy.payment_admin import refund_page, register_payment_page
 
+admin.site.site_header = admin.site.site_title = 'Kyo'
+admin.site.index_title = 'Home'
+admin.site.index_template = 'admin/kyo/index.html'
+
 
 class TenantOwnedAdminForm(forms.ModelForm):
     """
