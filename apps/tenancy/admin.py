@@ -11,8 +11,7 @@ from django.utils.html import format_html
 # answer, and it cannot be answered without the join row. Models only; importing
 # apps.accounts.admin from here would be a real cycle.
 from apps.accounts.models import Invitation, Membership
-from apps.commons.dates import add_months, one_month_after  # noqa: F401 -- tests import it from here
-from apps.tenancy import pricing
+from apps.tenancy import payments, pricing
 from apps.tenancy.models import KyoPayment, Tenant
 
 
@@ -192,40 +191,13 @@ class TenantAdmin(admin.ModelAdmin):
         self._register_payment(request, queryset, months=6)
 
     def _register_payment(self, request, queryset, months):
-        """
-        What a confirmed bank transfer does. Kept as an action rather than left to
-        editing the date by hand because this is the one thing that happens every
-        month, for every tenant, forever -- and typing a date is where somebody
-        eventually types the wrong year.
-
-        Extending from today when the period already lapsed is a decision, not an
-        oversight: a tenant who paid late does not owe us the days they spent
-        locked out. Paying early, on the other hand, stacks on top of what is
-        left, so nobody is punished for being punctual.
-
-        Several months are counted from the original day in one step (add_months),
-        never as one month chained N times: chaining from the 31st drifts to the
-        28th and stays there.
-
-        On a tenant with no paid_until this STARTS its clock from today: that is
-        how a new paying tenant begins. So it is never the action for a founder
-        or courtesy account -- leave those NULL and they never expire.
-        """
-        today = timezone.localdate()
-        restored = 0
-
+        """What a confirmed bank transfer does: see payments.register_payment."""
         for tenant in queryset:
-            tenant.paid_until = add_months(max(tenant.paid_until or today, today), months)
-            fields = ['paid_until', 'updated_at']
-            # Only ever lifts a suspension. A CLOSED tenant left the platform and
-            # does not come back through a payment.
-            if tenant.status == Tenant.Status.SUSPENDED:
-                tenant.status = Tenant.Status.ACTIVE
-                fields.append('status')
-                restored += 1
-            tenant.save(update_fields=fields)
-
-        self.message_user(request, f'{len(queryset)} tenant(s) extended, {restored} reactivated.')
+            total = sum(line['amount'] for line in pricing.monthly_lines(tenant, tenant._professionals))
+            payments.register_payment(
+                tenant, months=months, amount=total * months, paid_on=timezone.localdate(), recorded_by=request.user,
+            )
+        self.message_user(request, f'{len(queryset)} tenant(s) extended.')
 
     @admin.action(description='Suspend (cut off access, keep the data)')
     def suspend(self, request, queryset):
