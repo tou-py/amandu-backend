@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 import phonenumbers
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import prefetch_related_objects
 from drf_spectacular.utils import extend_schema_field
 from phonenumber_field.serializerfields import PhoneNumberField
 from rest_framework import serializers
@@ -950,6 +951,23 @@ class AppointmentSerializer(AppointmentTemplateMixin, serializers.ModelSerialize
 
 _datetime = serializers.DateTimeField().to_representation  # DRF's own format, 'Z' and all
 
+# What rendering a turn reads past its own row: its three labels, then its
+# roster with each attendee's billing. One list for the agenda, a series and
+# its answer, so no reader of many turns can miss a relation and fall back to
+# a query per attendee per turn (a 20-week series of four: 1355 queries).
+TURN_RELATIONS = ('professional__user', 'service', 'created_by__user')
+ROSTER_PREFETCHES = ('client_links__client', 'client_links__added_by__user', 'cash_entries')
+
+
+def turn_prefetches(path='', near=None):
+    """
+    Every lookup above plus billing's, rooted at `path`, as prefetches: for
+    turns that cannot be select_related -- a list already in hand, or turns
+    reached through another relation. `near` as in billing.client_prefetches.
+    """
+    lookups = [f'{path}{one}' for one in TURN_RELATIONS + ROSTER_PREFETCHES]
+    return lookups + billing.client_prefetches(f'{path}client_links__client__', near=near)
+
 
 def _date(value):
     return value.isoformat()
@@ -1310,15 +1328,15 @@ class AppointmentSeriesSerializer(AppointmentTemplateMixin, serializers.ModelSer
         return existing
 
     def to_representation(self, series):
-        data = super().to_representation(series)
-        # The prefetch-free path: create() already holds the rows it made, in
-        # order, and re-reading them would only risk showing a different set.
+        # create() already holds the rows it made, in order, and re-reading them
+        # would only risk showing a different set. Handed to the relation as its
+        # prefetched rows, so `appointments` is rendered once, from these: it
+        # used to be rendered from the bare relation first and then replaced.
         made = getattr(series, 'appointments_created', None)
-        if made is not None:
-            data['appointments'] = AppointmentSerializer(
-                made, many=True, context=self.context
-            ).data
-        return data
+        if made:
+            prefetch_related_objects(made, *turn_prefetches(near=(made[0].start, made[-1].end)))
+            series._prefetched_objects_cache = {'appointments': made}
+        return super().to_representation(series)
 
 
 class MovedFollowingSerializer(serializers.Serializer):

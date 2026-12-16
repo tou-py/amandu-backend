@@ -48,7 +48,10 @@ from apps.scheduling.models import (
 )
 from apps.scheduling.permissions import ManagesService, OwnsAppointmentOrActsForTheTeam
 from apps.scheduling.serializers import (
+    ROSTER_PREFETCHES,
+    TURN_RELATIONS,
     appointment_row,
+    turn_prefetches,
     AppointmentCancelSerializer,
     AppointmentSeriesSerializer,
     AppointmentSerializer,
@@ -413,15 +416,16 @@ class AppointmentSeriesViewSet(
     """
 
     permission_classes = (IsAuthenticated, HasActiveMembership)
-    queryset = AppointmentSeries.objects.prefetch_related(
-        'appointments__professional__user',
-        'appointments__service',
-        'appointments__client_links__client',
-    )
+    queryset = AppointmentSeries.objects.all()
     serializer_class = AppointmentSeriesSerializer
 
     def get_queryset(self):
-        return super().get_queryset().for_tenant(self.request.tenant)
+        # Every turn renders its roster and billing: without all of these a
+        # 20-week class of four took 300 queries to open.
+        return (
+            super().get_queryset().for_tenant(self.request.tenant)
+            .prefetch_related(*turn_prefetches('appointments__'))
+        )
 
     def perform_create(self, serializer):
         series = serializer.save()
@@ -890,14 +894,14 @@ class AppointmentViewSet(NoHeuristicCacheMixin, TenantScopedModelViewSet):
         # queries to 105. It hid behind the seed data, where `created_by` is
         # null and DRF short-circuits to the field default -- every appointment
         # booked through the API has it set, so only real use showed it.
-        .select_related('professional__user', 'service', 'created_by__user')
+        .select_related(*TURN_RELATIONS)
         # The links, not the clients: the serializer reads attendance off the
         # through row, and prefetching only `clients` would query it per slot.
         # `cash_entries` is what each attendee's billing reads to know whether
         # they paid (billing.attendee_billing). The plans, payments and quota
         # turns behind the rest of it come from get_queryset, once per page
         # instead of per row.
-        .prefetch_related('client_links__client', 'client_links__added_by__user', 'cash_entries')
+        .prefetch_related(*ROSTER_PREFETCHES)
     )
     serializer_class = AppointmentSerializer
 
@@ -1366,11 +1370,8 @@ class AppointmentViewSet(NoHeuristicCacheMixin, TenantScopedModelViewSet):
             # which reads the professional, whoever booked it and the roster. On
             # `service` alone a forty-week arrangement cost four queries per
             # occurrence to serialise the answer.
-            .select_related('professional__user', 'service', 'created_by__user')
-            .prefetch_related(
-                'client_links__client', 'client_links__added_by__user', 'cash_entries',
-                *billing.client_prefetches('client_links__client__'),
-            )
+            .select_related(*TURN_RELATIONS)
+            .prefetch_related(*ROSTER_PREFETCHES, *billing.client_prefetches('client_links__client__'))
             .order_by('start')
         )
 
