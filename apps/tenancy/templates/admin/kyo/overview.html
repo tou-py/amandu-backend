@@ -1,0 +1,41 @@
+{% if overview %}
+<style>
+  /* The admin home is a 600px column; this table needs the page. */
+  .kyo-overview { margin-bottom: 30px; width: min(1000px, 100vw - 80px); }
+  .kyo-overview dl { display: flex; flex-wrap: wrap; gap: 8px 32px; margin: 0 0 16px; }
+  .kyo-overview dt { color: var(--body-quiet-color); }
+  .kyo-overview dd { margin: 0; font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+  .kyo-overview .scroll { overflow-x: auto; }
+  .kyo-overview table { width: 100%; }
+  .kyo-overview th, .kyo-overview td { white-space: nowrap; }
+</style>
+<section class="kyo-overview" aria-labelledby="kyo-collect">
+  <dl>
+    {% for label, value, url in overview.figures %}
+    <div><dt>{{ label }}</dt><dd>{% if url %}<a href="{{ url }}">{{ value }}</a>{% else %}{{ value }}{% endif %}</dd></div>
+    {% endfor %}
+  </dl>
+  <h2 id="kyo-collect">To collect</h2>
+  {% if overview.collect %}
+  <div class="scroll">
+    <table>
+      <thead><tr><th scope="col">Business</th><th scope="col">Account</th><th scope="col">Paid until</th><th scope="col">One month</th><th scope="col">Contact</th><th scope="col"></th></tr></thead>
+      <tbody>
+        {% for row in overview.collect %}
+        <tr>
+          <th scope="row"><a href="{% url 'admin:tenancy_tenant_change' row.tenant.pk %}">{{ row.tenant.name }}</a></th>
+          <td>{{ row.standing }}</td>
+          <td>{{ row.tenant.paid_until|date:"d/m/Y" }}</td>
+          <td>{{ row.month }}</td>
+          <td>{% if row.whatsapp %}<a href="https://wa.me/{{ row.whatsapp }}" target="_blank" rel="noopener">WhatsApp</a>{% endif %}</td>
+          <td>{% if perms.tenancy.change_tenant %}<a href="{% url 'admin:tenancy_tenant_register_payment' row.tenant.pk %}">Register payment</a>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p>Nobody is late or about to expire.</p>
+  {% endif %}
+</section>
+{% endif %}

@@ -2,6 +2,8 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
@@ -95,6 +97,52 @@ def test_a_series_books_every_occurrence_and_links_them(
     assert series.appointments.count() == 4
     # The roster travels to each one; a class of one is still a class.
     assert all(a.client_links.count() == 1 for a in series.appointments.all())
+
+
+def test_a_longer_series_costs_only_the_writes_of_its_extra_turns(
+    receptionist, studio, teacher, reformer, ada
+):
+    """
+    Each extra turn is a savepoint, its row and its roster: four queries,
+    whoever is on it. Rendering the answer must not add a query per turn or per
+    attendee -- it once rendered every turn twice, the first time bare, and a
+    20-week class of four took 1355 queries.
+    """
+    roster = [str(ada.pk)] + [
+        str(Client.objects.create(tenant=studio, name=name).pk) for name in ('B', 'C', 'D')
+    ]
+    caller = api(receptionist, studio)
+
+    def queries(hour, until):
+        start = FIRST_MONDAY.replace(hour=hour).isoformat()
+        body = payload(teacher, reformer, ada, start=start, until=until, clients=roster)
+        with CaptureQueriesContext(connection) as ctx:
+            assert caller.post(LIST_URL, body, format='json').status_code == 201
+        return len(ctx)
+
+    four = queries(7, '2026-09-21')
+    eight = queries(9, '2026-10-19')
+    assert eight - four <= 4 * 4
+
+
+def test_opening_a_series_costs_the_same_however_long_it_is(
+    receptionist, studio, teacher, reformer, ada
+):
+    roster = [str(ada.pk), str(Client.objects.create(tenant=studio, name='B').pk)]
+    caller = api(receptionist, studio)
+
+    def queries(hour, until):
+        start = FIRST_MONDAY.replace(hour=hour).isoformat()
+        body = payload(teacher, reformer, ada, start=start, until=until, clients=roster)
+        series = caller.post(LIST_URL, body, format='json').data['id']
+        with CaptureQueriesContext(connection) as ctx:
+            assert caller.get(f'{LIST_URL}{series}/').status_code == 200
+        return len(ctx)
+
+    # A first run gives the roster a history, so billing's nested prefetches
+    # (they only fire when the level above found rows) run for both compared.
+    queries(7, '2026-09-21')
+    assert queries(9, '2026-10-19') == queries(11, '2026-11-30')
 
 
 def test_the_wall_clock_time_survives_a_dst_transition(
