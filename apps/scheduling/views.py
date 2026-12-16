@@ -51,6 +51,7 @@ from apps.scheduling.serializers import (
     ROSTER_PREFETCHES,
     TURN_RELATIONS,
     appointment_row,
+    turn_prefetches,
     AppointmentCancelSerializer,
     AppointmentSeriesSerializer,
     AppointmentSerializer,
@@ -415,15 +416,16 @@ class AppointmentSeriesViewSet(
     """
 
     permission_classes = (IsAuthenticated, HasActiveMembership)
-    queryset = AppointmentSeries.objects.prefetch_related(
-        'appointments__professional__user',
-        'appointments__service',
-        'appointments__client_links__client',
-    )
+    queryset = AppointmentSeries.objects.all()
     serializer_class = AppointmentSeriesSerializer
 
     def get_queryset(self):
-        return super().get_queryset().for_tenant(self.request.tenant)
+        # Every turn renders its roster and billing: without all of these a
+        # 20-week class of four took 300 queries to open.
+        return (
+            super().get_queryset().for_tenant(self.request.tenant)
+            .prefetch_related(*turn_prefetches('appointments__'))
+        )
 
     def perform_create(self, serializer):
         series = serializer.save()

@@ -125,6 +125,26 @@ def test_a_longer_series_costs_only_the_writes_of_its_extra_turns(
     assert eight - four <= 4 * 4
 
 
+def test_opening_a_series_costs_the_same_however_long_it_is(
+    receptionist, studio, teacher, reformer, ada
+):
+    roster = [str(ada.pk), str(Client.objects.create(tenant=studio, name='B').pk)]
+    caller = api(receptionist, studio)
+
+    def queries(hour, until):
+        start = FIRST_MONDAY.replace(hour=hour).isoformat()
+        body = payload(teacher, reformer, ada, start=start, until=until, clients=roster)
+        series = caller.post(LIST_URL, body, format='json').data['id']
+        with CaptureQueriesContext(connection) as ctx:
+            assert caller.get(f'{LIST_URL}{series}/').status_code == 200
+        return len(ctx)
+
+    # A first run gives the roster a history, so billing's nested prefetches
+    # (they only fire when the level above found rows) run for both compared.
+    queries(7, '2026-09-21')
+    assert queries(9, '2026-10-19') == queries(11, '2026-11-30')
+
+
 def test_the_wall_clock_time_survives_a_dst_transition(
     receptionist, studio, teacher, reformer, ada
 ):
