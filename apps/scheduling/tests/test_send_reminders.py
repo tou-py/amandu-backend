@@ -246,6 +246,8 @@ def test_a_reminder_asks_to_wake_the_phone_and_knows_when_it_is_stale(
     payload = json.loads(sent.call_args.kwargs['data'])
     assert datetime.fromisoformat(payload['start']) == appointment.start
     assert payload['late_title'] == f'Este turno era a las {local:%H:%M}'
+    # Tapping it opens that turn over the agenda, not just the app.
+    assert payload['url'] == f'/?turno={appointment.pk}'
 
 
 def test_other_notices_do_not_ask_for_urgency(cancellation, subscription, sent):
@@ -478,7 +480,7 @@ def test_a_notification_waits_for_a_device_instead_of_being_marked_pushed(cancel
 
 
 def test_the_push_says_who_cancelled_and_which_slot(cancellation, subscription, sent):
-    cancellation()
+    notification = cancellation()
 
     call_command('send_reminders')
 
@@ -486,6 +488,7 @@ def test_the_push_says_who_cancelled_and_which_slot(cancellation, subscription, 
     assert payload['title'] == 'Turno cancelado'
     assert 'canceló' in payload['body']
     assert 'Corte' in payload['body']
+    assert payload['url'] == f'/?turno={notification.appointment_id}'
 
 
 def test_survives_the_appointment_being_deleted_underneath_it(cancellation, subscription, sent):
@@ -498,6 +501,8 @@ def test_survives_the_appointment_being_deleted_underneath_it(cancellation, subs
     assert sent.call_count == 1
     payload = json.loads(sent.call_args.kwargs['data'])
     assert payload['title'] == 'Turno cancelado'
+    # No turn left to open: the agenda, not a sheet that cannot load.
+    assert payload['url'] == '/'
 
 
 def test_two_cancellations_do_not_replace_each_other_on_the_device(

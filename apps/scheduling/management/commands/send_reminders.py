@@ -398,7 +398,7 @@ class Command(BaseCommand):
             'body': f'{appointment.service.name}' + (f' · {clients}' if clients else ''),
             # The service worker opens this on click. Relative so it works on
             # whatever origin the app is deployed to.
-            'url': '/',
+            'url': self.turn_url(appointment),
             # Per appointment, which is what sw.js's comment always claimed this
             # was and what the constant default never delivered: two different
             # slots due on the same sweep collapsed into one visible notification,
@@ -409,6 +409,12 @@ class Command(BaseCommand):
             'start': appointment.start.isoformat(),
             'late_title': f'Este turno era a las {local_start:%H:%M}',
         }
+
+    @staticmethod
+    def turn_url(appointment):
+        """The agenda with that turn open, as the in-app inbox links it
+        (turnLink in the frontend). The agenda alone once the turn is gone."""
+        return f'/?turno={appointment.pk}' if appointment else '/'
 
     def notification_payload(self, notification):
         if notification.verb == Notification.Verb.PLAN_DIGEST:
@@ -466,7 +472,7 @@ class Command(BaseCommand):
         return {
             'title': self.REQUEST_TITLES[notification.verb],
             'body': body,
-            'url': '/',
+            'url': self.turn_url(appointment),
             'tag': f'notification-{notification.pk}',
         }
 
@@ -540,7 +546,7 @@ class Command(BaseCommand):
         return {
             'title': 'Turno cancelado',
             'body': body,
-            'url': '/',
+            'url': self.turn_url(appointment),
             # Per row: two cancellations must not replace each other, which is
             # exactly what a shared tag would do.
             'tag': f'notification-{notification.pk}',
