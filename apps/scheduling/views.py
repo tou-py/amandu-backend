@@ -76,6 +76,7 @@ from apps.scheduling.serializers import (
     SubscriptionChangePlanSerializer,
     SubscriptionEndSerializer,
     SubscriptionSerializer,
+    SubscriptionSkipPeriodSerializer,
     ServiceSerializer,
     refuse_if_closed,
     TimeOffSerializer,
@@ -612,6 +613,62 @@ class SubscriptionViewSet(
         subscription.end_date = end
         subscription.save(update_fields=['end_date', 'updated_at'])
         return Response(self.get_serializer(subscription).data)
+
+    @extend_schema(request=SubscriptionSkipPeriodSerializer, responses=SubscriptionSerializer)
+    @action(
+        detail=True, methods=['post'], url_path='skip-period',
+        # Forgives a month's fee, so it is the coordinator's, like voiding a payment.
+        permission_classes=(*permission_classes, IsTenantCoordinator),
+    )
+    @transaction.atomic
+    def skip_period(self, request, pk=None):
+        """
+        "No vino ese mes": drop one owed, unpaid period, so it is neither owed
+        nor covered. This subscription ends the day before it and a successor
+        on the same plan, price and anchor opens on the next period, taking the
+        payments made for the periods after it; skipping the first period just
+        moves the start. Refused while the client has turns in that period they
+        did not miss: dropping it would leave them charged one by one.
+
+        Answers with the subscription that runs from the next period.
+        """
+        subscription = self._locked()
+        body = SubscriptionSkipPeriodSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        start = body.validated_data['period']
+        k = billing.period_index(subscription, start)
+        if k < 0 or billing.period_start(subscription, k) != start or start > billing.local_today(request.tenant):
+            raise Refused('That is not a period owed on this plan.', 'not_an_owed_period')
+        if subscription.cash_entries.filter(period=start, voided_at__isnull=True).exists():
+            raise Refused('That period is paid; void the payment first.', 'period_paid', status.HTTP_409_CONFLICT)
+        if billing.attended_in_period(subscription, k):
+            raise Refused(
+                'The client has turns in that period; charge it instead.', 'period_has_turns',
+                status.HTTP_409_CONFLICT,
+            )
+        following = billing.period_start(subscription, k + 1)
+        anchor = subscription.anchor_day or subscription.start_date.day
+        if k == 0:
+            subscription.start_date, subscription.anchor_day = following, anchor
+            subscription.save(update_fields=['start_date', 'anchor_day', 'updated_at'])
+            return Response(self.get_serializer(subscription).data)
+
+        def split():
+            subscription.end_date = start - timedelta(days=1)
+            subscription.save(update_fields=['end_date', 'updated_at'])
+            successor = Subscription.objects.create(
+                tenant=request.tenant,
+                client=subscription.client,
+                plan=subscription.plan,
+                price_override=subscription.price_override,
+                start_date=following,
+                anchor_day=anchor,
+            )
+            # Voided ones too, so each payment's history stays on one row.
+            subscription.cash_entries.filter(period__gt=start).update(subscription=successor)
+            return successor
+
+        return Response(self.get_serializer(self._save_or_conflict(split)).data)
 
     @extend_schema(request=SubscriptionChangePlanSerializer, responses={201: SubscriptionSerializer})
     @action(detail=True, methods=['post'], url_path='change-plan')
