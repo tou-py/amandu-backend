@@ -88,8 +88,9 @@ class Subscription(TenantOwnedMixin, TimestampMixin):
     # The LAST DAY covered, inclusive. NULL is open: the plan runs until somebody
     # ends it, which is a deliberate act, never a sweep.
     end_date = models.DateField(null=True, blank=True)
-    # Only set by a plan change: a successor that opens on a clamped day (Feb
-    # 28th for an anchor of 31) keeps the original anchor. NULL is start_date.day.
+    # Only set by a plan change or a skipped month: a row that opens on a clamped
+    # day (Feb 28th for an anchor of 31) keeps the original anchor. NULL is
+    # start_date.day.
     anchor_day = models.PositiveSmallIntegerField(null=True, blank=True)
 
     class Meta:

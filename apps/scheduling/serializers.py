@@ -1518,6 +1518,12 @@ class SubscriptionEndSerializer(serializers.Serializer):
     end_date = serializers.DateField(required=False)
 
 
+class SubscriptionSkipPeriodSerializer(serializers.Serializer):
+    """The start date of the owed period to drop, as `Period.start` gives it."""
+
+    period = serializers.DateField()
+
+
 class SubscriptionChangePlanSerializer(PickablePlanMixin, serializers.Serializer):
     plan = serializers.PrimaryKeyRelatedField(queryset=Plan.objects.none())
     price_override = serializers.IntegerField(min_value=0, required=False, allow_null=True)

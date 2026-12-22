@@ -334,6 +334,18 @@ def _counted(client, subscription, k):
     ]
 
 
+def attended_in_period(subscription, k):
+    """
+    The turns in period k the client did not miss: what dropping the period
+    would leave to be charged one by one.
+    """
+    _load(subscription.client)
+    return [
+        link for link in _counted(subscription.client, subscription, k)
+        if link.attendance != AppointmentClient.Attendance.NO_SHOW
+    ]
+
+
 def _payment(link):
     return next(
         (
