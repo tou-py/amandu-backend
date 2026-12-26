@@ -1006,9 +1006,9 @@ class AppointmentViewSet(NoHeuristicCacheMixin, TenantScopedModelViewSet):
             # Inclusive of the whole 'to' day: up to the next local midnight.
             queryset = queryset.filter(start__lt=day_to + timedelta(days=1))
 
-        # A bounded range (the agenda's period) reads each attendee's turns near
-        # it, for the quota, instead of their whole history; anything else (a
-        # single turn, the backlog, the queue) keeps the history.
+        # A bounded range (the agenda's period, the month's backlog) reads each
+        # attendee's turns near it, for the quota, instead of their whole
+        # history; anything else (a single turn, the queue) keeps the history.
         near = (day_from, day_to + timedelta(days=1)) if day_from and day_to else None
         queryset = queryset.prefetch_related(*billing.client_prefetches('client_links__client__', near=near))
 
